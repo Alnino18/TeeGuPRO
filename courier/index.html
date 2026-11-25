@@ -90,6 +90,21 @@
       <button onclick="logout()" style="background:transparent;border:none;color:var(--danger);font-weight:700;font-size:14px;cursor:pointer">Chiqish</button>
     </div>
         <div class="container">
+      <!-- Sana tanlash paneli -->
+      <div style="background:var(--bg2); border:1px solid var(--border); border-radius:14px; padding:12px; margin-bottom:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <span style="font-size:12px; font-weight:700; color:var(--text2); display:flex; align-items:center; gap:6px;">
+            📅 <span id="courierDateTitle">Bugungi marshrut</span>
+          </span>
+          <input type="date" id="courierDateInput" class="form-input" style="width:auto; padding:6px 10px; font-size:13px; color-scheme:dark; border-radius:8px;" onchange="onCourierDateChange(this.value)">
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button id="courierDatePill-yesterday" type="button" class="btn btn-outline" style="padding:6px 10px; font-size:12px; flex:1;" onclick="setCourierDateQuick('yesterday')">Kecha</button>
+          <button id="courierDatePill-today" type="button" class="btn btn-primary" style="padding:6px 10px; font-size:12px; flex:1;" onclick="setCourierDateQuick('today')">Bugun</button>
+          <button id="courierDatePill-tomorrow" type="button" class="btn btn-outline" style="padding:6px 10px; font-size:12px; flex:1;" onclick="setCourierDateQuick('tomorrow')">Ertaga</button>
+        </div>
+      </div>
+
       <div style="margin-bottom:14px;">
         <button id="courierOptimizeBtn" class="btn btn-primary" onclick="optimizeCourierRoute()" style="gap:8px;box-shadow:0 4px 15px rgba(124,106,247,0.4);">
           🧭 Aqlli Marshrut (Eng qisqa yo'l)
@@ -107,7 +122,7 @@
   
   <div id="toast" class="toast"></div>
 
-  <script src="courier.js?v=6"></script>
+  <script src="courier.js?v=7"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {

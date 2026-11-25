@@ -30,9 +30,11 @@ try {
 } catch (e) {}
 
 let myOrders = [];
+let allCourierOrdersRaw = [];
 try {
   const cachedOrders = JSON.parse(localStorage.getItem('teegu_cached_courier_orders') || 'null');
   if (Array.isArray(cachedOrders) && cachedOrders.length) {
+    allCourierOrdersRaw = cachedOrders;
     myOrders = cachedOrders;
   }
 } catch (e) {}
@@ -40,6 +42,138 @@ let deliveredOrders = [];
 let SETTINGS = {};
 let loggedCourierName = localStorage.getItem('courierAuth') || null;
 let routeSummary = null;
+
+function getCourierLocalDateStr(d) {
+  if (!d) return '';
+  if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+  const dt = (d instanceof Date) ? d : new Date(d);
+  if (isNaN(dt.getTime())) return new Date().toISOString().slice(0, 10);
+  const yr = dt.getFullYear();
+  const mo = String(dt.getMonth() + 1).padStart(2, '0');
+  const da = String(dt.getDate()).padStart(2, '0');
+  return `${yr}-${mo}-${da}`;
+}
+
+function getCourierDateOffsetStr(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return getCourierLocalDateStr(d);
+}
+
+let selectedCourierDate = getCourierDateOffsetStr(0);
+
+function initCourierDatePicker() {
+  const input = document.getElementById('courierDateInput');
+  if (input) {
+    if (!input.value) {
+      input.value = selectedCourierDate || getCourierDateOffsetStr(0);
+    } else {
+      selectedCourierDate = input.value;
+    }
+  }
+  updateCourierDatePills();
+  updateCourierDateTitle();
+}
+
+function updateCourierDateTitle() {
+  const titleEl = document.getElementById('courierDateTitle');
+  if (!titleEl) return;
+  const todayStr = getCourierDateOffsetStr(0);
+  const yesterdayStr = getCourierDateOffsetStr(-1);
+  const tomorrowStr = getCourierDateOffsetStr(1);
+  if (selectedCourierDate === todayStr) {
+    titleEl.textContent = "Bugungi marshrut";
+  } else if (selectedCourierDate === yesterdayStr) {
+    titleEl.textContent = "Kechagi marshrut";
+  } else if (selectedCourierDate === tomorrowStr) {
+    titleEl.textContent = "Ertangi marshrut";
+  } else {
+    const parts = selectedCourierDate.split('-');
+    if (parts.length === 3) {
+      titleEl.textContent = `${parts[2]}.${parts[1]}.${parts[0]} marshruti`;
+    } else {
+      titleEl.textContent = `${selectedCourierDate} marshruti`;
+    }
+  }
+}
+
+function updateCourierDatePills() {
+  const cur = selectedCourierDate || getCourierDateOffsetStr(0);
+  const pillYest = document.getElementById('courierDatePill-yesterday');
+  const pillToday = document.getElementById('courierDatePill-today');
+  const pillTmrw = document.getElementById('courierDatePill-tomorrow');
+  if (!pillYest && !pillToday && !pillTmrw) return;
+
+  const yest = getCourierDateOffsetStr(-1);
+  const today = getCourierDateOffsetStr(0);
+  const tmrw = getCourierDateOffsetStr(1);
+
+  const applyPillStyle = (btn, active) => {
+    if (!btn) return;
+    if (active) {
+      btn.className = 'btn btn-primary';
+      btn.style.boxShadow = '0 2px 8px rgba(124, 106, 247, 0.4)';
+    } else {
+      btn.className = 'btn btn-outline';
+      btn.style.boxShadow = 'none';
+    }
+  };
+
+  applyPillStyle(pillYest, cur === yest);
+  applyPillStyle(pillToday, cur === today);
+  applyPillStyle(pillTmrw, cur === tmrw);
+}
+
+function filterOrdersBySelectedDate(targetDate) {
+  const dateStr = targetDate || selectedCourierDate || getCourierDateOffsetStr(0);
+  selectedCourierDate = dateStr;
+
+  if (allCourierOrdersRaw && allCourierOrdersRaw.length > 0) {
+    deliveredOrders = allCourierOrdersRaw.filter(o => {
+      const isDone = !!(o.delivered || o.status === 'done');
+      if (!isDone) return false;
+      const dStr = o.deliveredAt ? getCourierLocalDateStr(o.deliveredAt) : getCourierLocalDateStr(o.date);
+      return dStr === dateStr || getCourierLocalDateStr(o.date) === dateStr;
+    });
+
+    myOrders = allCourierOrdersRaw
+      .filter(o => !o.delivered && o.status !== 'done' && o.status !== 'cancelled')
+      .filter(o => {
+        const dStr = getCourierLocalDateStr(o.date);
+        return dStr === dateStr || !dStr;
+      })
+      .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+  }
+}
+
+function setCourierDateQuick(dayType) {
+  let target = getCourierDateOffsetStr(0);
+  if (dayType === 'yesterday') target = getCourierDateOffsetStr(-1);
+  else if (dayType === 'tomorrow') target = getCourierDateOffsetStr(1);
+
+  selectedCourierDate = target;
+  const input = document.getElementById('courierDateInput');
+  if (input) input.value = target;
+  updateCourierDatePills();
+  updateCourierDateTitle();
+  routeSummary = null;
+  filterOrdersBySelectedDate(target);
+  renderOrders();
+}
+
+function onCourierDateChange(val) {
+  if (!val) {
+    val = getCourierDateOffsetStr(0);
+    const input = document.getElementById('courierDateInput');
+    if (input) input.value = val;
+  }
+  selectedCourierDate = val;
+  updateCourierDatePills();
+  updateCourierDateTitle();
+  routeSummary = null;
+  filterOrdersBySelectedDate(val);
+  renderOrders();
+}
 
 // Listen to settings / shared UI config
 db.collection('settings').doc('main').onSnapshot(snap => {
@@ -77,6 +211,7 @@ db.collection('clients').onSnapshot(snap => {
 });
 
 function init() {
+  initCourierDatePicker();
   if (loggedCourierName) {
     showMainScreen();
     startOrdersListener();
@@ -94,6 +229,7 @@ function showMainScreen() {
   document.getElementById('loginScreen').style.display = 'none';
   document.getElementById('mainScreen').style.display = 'block';
   document.getElementById('courierNameDisplay').innerText = loggedCourierName;
+  initCourierDatePicker();
 }
 
 function login() {
@@ -130,21 +266,10 @@ function startOrdersListener() {
   db.collection('orders')
     .where('courier', '==', loggedCourierName)
     .onSnapshot(snap => {
-      const allDocs = snap.docs.map(d => d.data());
-      const today = new Date().toISOString().slice(0, 10);
-
-      deliveredOrders = allDocs.filter(o => {
-        const isDone = o.delivered || o.status === 'done';
-        if (!isDone) return false;
-        const dStr = (o.deliveredAt || o.date || '').slice(0, 10);
-        return dStr === today || !dStr;
-      });
-
-      myOrders = allDocs
-        .filter(o => !o.delivered && o.status !== 'done' && o.status !== 'cancelled')
-        .sort((a,b) => new Date(b.date) - new Date(a.date));
+      allCourierOrdersRaw = snap.docs.map(d => d.data());
+      filterOrdersBySelectedDate();
       try {
-        localStorage.setItem('teegu_cached_courier_orders', JSON.stringify(myOrders));
+        localStorage.setItem('teegu_cached_courier_orders', JSON.stringify(allCourierOrdersRaw));
       } catch (e) {}
       routeSummary = null;
       renderOrders();
@@ -153,7 +278,8 @@ function startOrdersListener() {
       try {
         const cached = JSON.parse(localStorage.getItem('teegu_cached_courier_orders') || 'null');
         if (Array.isArray(cached) && cached.length) {
-          myOrders = cached;
+          allCourierOrdersRaw = cached;
+          filterOrdersBySelectedDate();
           renderOrders();
         }
       } catch (e) {}
@@ -255,7 +381,16 @@ function optimizeCourierRoute() {
   }
 }
 
-function renderOrders() {
+function renderOrders(customOrders, targetDate) {
+  if (Array.isArray(customOrders)) {
+    myOrders = customOrders;
+  }
+  if (targetDate) {
+    selectedCourierDate = targetDate;
+    filterOrdersBySelectedDate(targetDate);
+  }
+  updateCourierDateTitle();
+  updateCourierDatePills();
   renderCashReconciliation();
 
   const container = document.getElementById('ordersList');
@@ -429,17 +564,29 @@ if (typeof window !== 'undefined') {
   window.notifyOnMyWay = sendOnMyWayNotification;
 }
 
-function getCashReconciliation() {
-  const count = deliveredOrders.length;
-  const cashTotal = deliveredOrders
+function getCashReconciliation(targetDate) {
+  let list = deliveredOrders;
+  if (targetDate) {
+    const tDateStr = typeof targetDate === 'string' ? targetDate : getCourierLocalDateStr(targetDate);
+    const source = (allCourierOrdersRaw && allCourierOrdersRaw.length) ? allCourierOrdersRaw : deliveredOrders;
+    list = source.filter(o => {
+      const isDone = !!(o.delivered || o.status === 'done');
+      if (!isDone) return false;
+      const dStr = o.deliveredAt ? getCourierLocalDateStr(o.deliveredAt) : getCourierLocalDateStr(o.date);
+      return dStr === tDateStr || getCourierLocalDateStr(o.date) === tDateStr;
+    });
+  }
+  const count = list.length;
+  const cashTotal = list
     .filter(o => o.payment === 'Naqd' || o.payment === 'наличные' || !o.payment)
     .reduce((sum, o) => sum + (Number(o.total) || 0), 0);
-  const grandTotal = deliveredOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+  const grandTotal = list.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
   return {
     count,
     cashTotal,
     grandTotal,
-    orders: deliveredOrders
+    orders: list,
+    date: targetDate || selectedCourierDate
   };
 }
 if (typeof window !== 'undefined') window.getCashReconciliation = getCashReconciliation;
@@ -454,11 +601,15 @@ function renderCashReconciliation() {
   const box = document.getElementById('cashReconciliationBox');
   if (!box) return;
   const rec = getCashReconciliation();
+  const dateTitle = (selectedCourierDate === getCourierDateOffsetStr(0)) ? "Bugungi hisobot" :
+                    (selectedCourierDate === getCourierDateOffsetStr(-1)) ? "Kechagi hisobot" :
+                    (selectedCourierDate === getCourierDateOffsetStr(1)) ? "Ertangi hisobot" :
+                    `${selectedCourierDate} hisoboti`;
   box.innerHTML = `
     <div id="cashDrawer" class="cash-drawer" style="background:var(--bg2); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px;">
       <div style="display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="toggleCashDetails()">
         <div>
-          <div style="font-size:12px; color:var(--text2); font-weight:700;">💼 Bugungi hisobot</div>
+          <div style="font-size:12px; color:var(--text2); font-weight:700;">💼 ${dateTitle}</div>
           <div style="font-size:15px; font-weight:900; color:var(--green); margin-top:2px;">
             Kassaga topshiriladigan summa: ${rec.cashTotal.toLocaleString('ru-RU')} so'm
           </div>
@@ -468,7 +619,7 @@ function renderCashReconciliation() {
         </div>
       </div>
       <div id="cashOrdersDetails" style="display:none; margin-top:12px; padding-top:10px; border-top:1px dashed var(--border); font-size:12px;">
-        ${rec.orders.length === 0 ? '<div style="color:var(--text2)">Bugun hali buyurtma topshirilmadi</div>' :
+        ${rec.orders.length === 0 ? '<div style="color:var(--text2)">Ushbu sanada yetkazilgan buyurtma yo\'q</div>' :
           rec.orders.map(o => `
             <div style="display:flex; justify-content:space-between; margin-bottom:6px; color:var(--text2)">
               <span>#${String(o.id).slice(-4)} ${o.client || 'Mijoz'} (${o.payment || 'Naqd'})</span>
@@ -488,6 +639,12 @@ function markDelivered(id) {
       const deliveredOrder = { ...myOrders[orderIndex], status: 'done', delivered: true, deliveredAt: new Date().toISOString() };
       deliveredOrders.unshift(deliveredOrder);
       myOrders.splice(orderIndex, 1);
+      if (allCourierOrdersRaw && allCourierOrdersRaw.length) {
+        const rawIdx = allCourierOrdersRaw.findIndex(x => String(x.id) === oIdStr);
+        if (rawIdx !== -1) {
+          allCourierOrdersRaw[rawIdx] = deliveredOrder;
+        }
+      }
     }
     db.collection('orders').doc(oIdStr).update({
       status: 'done',
@@ -560,6 +717,18 @@ try {
   const cachedUi = JSON.parse(localStorage.getItem('teegu_ui_config') || 'null');
   if (cachedUi) applySharedUiConfig(cachedUi, 'courier');
 } catch (e) {}
+
+if (typeof window !== 'undefined') {
+  window.selectedCourierDate = selectedCourierDate;
+  window.setCourierDateQuick = setCourierDateQuick;
+  window.onCourierDateChange = onCourierDateChange;
+  window.initCourierDatePicker = initCourierDatePicker;
+  window.getCourierLocalDateStr = getCourierLocalDateStr;
+  window.getCourierDateOffsetStr = getCourierDateOffsetStr;
+  window.filterOrdersBySelectedDate = filterOrdersBySelectedDate;
+  window.updateCourierDatePills = updateCourierDatePills;
+  window.updateCourierDateTitle = updateCourierDateTitle;
+}
 
 init();
 

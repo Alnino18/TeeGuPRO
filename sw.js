@@ -1,4 +1,4 @@
-const CACHE = 'salat-v28';
+const CACHE = 'salat-v29';
 const ASSETS = [
   './',
   './admin/index.html',

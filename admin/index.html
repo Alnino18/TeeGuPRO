@@ -288,15 +288,30 @@
   <div class="card" style="background:rgba(90,180,247,.08);border-color:var(--blue)">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
       <div>
-        <div class="card-title">🚚 <span class="t" data-ru="Маршрут на сегодня" data-uz="Bugungi marshrut">Маршрут на сегодня</span></div>
+        <div class="card-title">🚚 <span id="deliveryHeaderTitle" class="t" data-ru="Маршрут на сегодня" data-uz="Bugungi marshrut">Маршрут на сегодня</span></div>
         <div class="card-sub" id="deliverySubtitle"></div>
       </div>
       <button class="btn btn-outline btn-sm" id="btnResetDelivery" onclick="resetDelivery()">🔄</button>
     </div>
+    <!-- DATE PICKER TOOLBAR FOR DELIVERY -->
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+      <div style="display:flex;gap:4px;">
+        <button type="button" class="pill" id="deliveryDatePill-yesterday" onclick="setDeliveryDateQuick('yesterday')" style="padding:4px 8px;font-size:11px;">
+          <span class="t" data-ru="Вчера" data-uz="Kecha">Kecha</span>
+        </button>
+        <button type="button" class="pill selected" id="deliveryDatePill-today" onclick="setDeliveryDateQuick('today')" style="padding:4px 8px;font-size:11px;">
+          <span class="t" data-ru="Сегодня" data-uz="Bugun">Bugun</span>
+        </button>
+        <button type="button" class="pill" id="deliveryDatePill-tomorrow" onclick="setDeliveryDateQuick('tomorrow')" style="padding:4px 8px;font-size:11px;">
+          <span class="t" data-ru="Завтра" data-uz="Ertaga">Ertaga</span>
+        </button>
+      </div>
+      <input type="date" class="form-input" id="deliveryDateInput" onchange="onDeliveryDateChange(this.value)" style="padding:4px 8px;font-size:12px;height:28px;width:auto;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--text);">
+    </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <button class="btn btn-success btn-sm" id="btnDeliveryDriveMode" style="width:auto;padding:8px 14px" onclick="openDriveModeModal()">🚗 <span class="t" data-ru="Режим за рулём" data-uz="Rulda Rejimi">Rulda Rejimi</span></button>
       <button class="btn btn-primary btn-sm" id="btnOptimizeDelivery" style="width:auto;padding:8px 16px" onclick="optimizeAdminDeliveryRoute()">🧭 <span class="t" data-ru="Умный маршрут" data-uz="Aqlli marshrut">Aqlli marshrut</span></button>
-      <button class="btn btn-primary btn-sm" id="btnSendDaySummary" style="width:auto;padding:8px 16px" onclick="sendDaySummary()">📤 <span class="t" data-ru="Сводка дня в Telegram" data-uz="Kun xulosasini Telegramga">Сводка в Telegram</span></button>
+      <button class="btn btn-primary btn-sm" id="btnSendDaySummary" style="width:auto;padding:8px 16px" onclick="sendDaySummary(state.deliveryDate)">📤 <span class="t" data-ru="Сводка дня в Telegram" data-uz="Kun xulosasini Telegramga">Сводка в Telegram</span></button>
     </div>
   </div>
   <div id="adminRouteSummaryBox"></div>
@@ -1152,7 +1167,7 @@
   </div>
 </div>
 
-<script src="app.js?v=20"></script>
+<script src="app.js?v=21"></script>
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

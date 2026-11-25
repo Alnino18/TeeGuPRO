@@ -2070,7 +2070,7 @@ try {
   // 16G. Service Worker sw.js v27: CDN caching, runtime caching and navigation fallback
   const swCodeStr = fs.readFileSync('sw.js', 'utf8');
   assert(
-    (/CACHE\s*=\s*'salat-v2[7-9]'/.test(swCodeStr) || swCodeStr.includes("CACHE = 'salat-v27'") || swCodeStr.includes("CACHE = 'salat-v28'")) &&
+    (/CACHE\s*=\s*'salat-v2[7-9]'/.test(swCodeStr) || swCodeStr.includes("CACHE = 'salat-v27'") || swCodeStr.includes("CACHE = 'salat-v28'") || swCodeStr.includes("CACHE = 'salat-v29'")) &&
     swCodeStr.includes('CDN_ASSETS') &&
     swCodeStr.includes('firebase-app-compat.js') &&
     swCodeStr.includes('getNavigationFallback') &&
@@ -2192,8 +2192,213 @@ async function runOrderDatePickerTests() {
   }
 }
 
+// =========================================================================
+// 18. DELIVERY ROUTE DATE PICKER & SELECTED DATE TELEGRAM REPORT
+// =========================================================================
+async function runDeliveryRouteDatePickerTests() {
+  console.log('\n--- 18. Testing Delivery Route Date Picker & Selected Date Telegram Report ---');
+  try {
+    // 18A. Admin Delivery route date picker & quick tap pills
+    runAdmin(`
+      initDeliveryDatePicker();
+      setDeliveryDateQuick('yesterday');
+      globalThis.__adminDelivYestVal = state.deliveryDate;
+      globalThis.__adminDelivYestInput = document.getElementById('deliveryDateInput')?.value;
+      globalThis.__adminDelivYestPill = document.getElementById('deliveryDatePill-yesterday')?.classList.contains('selected');
+
+      setDeliveryDateQuick('tomorrow');
+      globalThis.__adminDelivTmrwVal = state.deliveryDate;
+      globalThis.__adminDelivTmrwInput = document.getElementById('deliveryDateInput')?.value;
+      globalThis.__adminDelivTmrwPill = document.getElementById('deliveryDatePill-tomorrow')?.classList.contains('selected');
+
+      setDeliveryDateQuick('today');
+      globalThis.__adminDelivTodayVal = state.deliveryDate;
+      globalThis.__adminDelivTodayInput = document.getElementById('deliveryDateInput')?.value;
+      globalThis.__adminDelivTodayPill = document.getElementById('deliveryDatePill-today')?.classList.contains('selected');
+
+      onDeliveryDateChange('2026-11-20');
+      globalThis.__adminDelivCustomVal = state.deliveryDate;
+      globalThis.__adminDelivCustomInput = document.getElementById('deliveryDateInput')?.value;
+    `);
+
+    assert(
+      adminEnv.__adminDelivYestPill && adminEnv.__adminDelivTmrwPill && adminEnv.__adminDelivTodayPill &&
+      adminEnv.__adminDelivYestVal === adminEnv.__adminDelivYestInput &&
+      adminEnv.__adminDelivTmrwVal === adminEnv.__adminDelivTmrwInput &&
+      adminEnv.__adminDelivTodayVal === adminEnv.__adminDelivTodayInput &&
+      adminEnv.__adminDelivCustomVal === '2026-11-20',
+      'Admin delivery date picker toolbar updates state.deliveryDate, syncs input value, and toggles quick-tap pills'
+    );
+
+    // 18B. Admin renderDelivery filters orders strictly by chosen date
+    runAdmin(`
+      const yestStr = getLocalDateString(-1);
+      const todayStr = getLocalDateString(0);
+      const tmrwStr = getLocalDateString(1);
+
+      state.orders = [
+        {
+          id: 'ord_deliv_yest',
+          clientId: '101',
+          client: 'Client Yesterday',
+          date: yestStr + 'T10:00:00.000Z',
+          items: [{ emoji: '🥗', qty: 2, unit: 'kg', price: 20000 }],
+          total: 40000,
+          delivered: false,
+          status: 'new'
+        },
+        {
+          id: 'ord_deliv_today',
+          clientId: '102',
+          client: 'Client Today',
+          date: todayStr + 'T12:00:00.000Z',
+          items: [{ emoji: '🍜', qty: 3, unit: 'kg', price: 25000 }],
+          total: 75000,
+          delivered: false,
+          status: 'new'
+        },
+        {
+          id: 'ord_deliv_tmrw',
+          clientId: '103',
+          client: 'Client Tomorrow',
+          date: tmrwStr + 'T14:00:00.000Z',
+          items: [{ emoji: '🥒', qty: 1, unit: 'kg', price: 15000 }],
+          total: 15000,
+          delivered: false,
+          status: 'new'
+        }
+      ];
+
+      setDeliveryDateQuick('yesterday');
+      globalThis.__yestListHtml = document.getElementById('deliveryList')?.innerHTML || '';
+      globalThis.__yestTitle = document.getElementById('deliveryHeaderTitle')?.textContent || '';
+
+      setDeliveryDateQuick('today');
+      globalThis.__todayListHtml = document.getElementById('deliveryList')?.innerHTML || '';
+      globalThis.__todayTitle = document.getElementById('deliveryHeaderTitle')?.textContent || '';
+
+      setDeliveryDateQuick('tomorrow');
+      globalThis.__tmrwListHtml = document.getElementById('deliveryList')?.innerHTML || '';
+    `);
+
+    assert(
+      adminEnv.__yestListHtml.includes('Client Yesterday') &&
+      !adminEnv.__yestListHtml.includes('Client Today') &&
+      !adminEnv.__yestListHtml.includes('Client Tomorrow') &&
+      adminEnv.__todayListHtml.includes('Client Today') &&
+      !adminEnv.__todayListHtml.includes('Client Yesterday') &&
+      !adminEnv.__todayListHtml.includes('Client Tomorrow') &&
+      adminEnv.__tmrwListHtml.includes('Client Tomorrow') &&
+      !adminEnv.__tmrwListHtml.includes('Client Yesterday') &&
+      !adminEnv.__tmrwListHtml.includes('Client Today'),
+      'Admin renderDelivery filters route orders strictly by selected local date without cross-day leakage'
+    );
+
+    // 18C. Admin resetDelivery resets delivery only for orders of the selected date
+    runAdmin(`
+      state.orders.find(o => o.id === 'ord_deliv_yest').delivered = true;
+      state.orders.find(o => o.id === 'ord_deliv_yest').status = 'done';
+      state.orders.find(o => o.id === 'ord_deliv_today').delivered = true;
+      state.orders.find(o => o.id === 'ord_deliv_today').status = 'done';
+
+      setDeliveryDateQuick('yesterday');
+      resetDelivery();
+
+      globalThis.__yestDelivAfter = state.orders.find(o => o.id === 'ord_deliv_yest').delivered;
+      globalThis.__yestStatusAfter = state.orders.find(o => o.id === 'ord_deliv_yest').status;
+      globalThis.__todayDelivAfter = state.orders.find(o => o.id === 'ord_deliv_today').delivered;
+      globalThis.__todayStatusAfter = state.orders.find(o => o.id === 'ord_deliv_today').status;
+    `);
+
+    assert(
+      adminEnv.__yestDelivAfter === false &&
+      adminEnv.__yestStatusAfter === 'new' &&
+      adminEnv.__todayDelivAfter === true &&
+      adminEnv.__todayStatusAfter === 'done',
+      'Admin resetDelivery only resets orders belonging to the selected date and leaves other dates untouched'
+    );
+
+    // 18D. Admin sendDaySummary formats report with selected date and daily breakdown
+    runAdmin(`
+      globalThis.__sentTgReports = [];
+      const _origFetch = fetch;
+      fetch = function(url, opts) {
+        if (typeof url === 'string' && url.includes('api.telegram.org') && opts && opts.body) {
+          try {
+            const body = JSON.parse(opts.body);
+            globalThis.__sentTgReports.push(body);
+          } catch(e) {}
+        }
+        return Promise.resolve({ json: () => Promise.resolve({ ok: true }) });
+      };
+    `);
+
+    await runAdmin(`sendDaySummary('2026-11-20');`);
+    const sentReports = runAdmin('globalThis.__sentTgReports');
+    const lastReportText = (sentReports && sentReports.length) ? sentReports[sentReports.length - 1].text : '';
+
+    assert(
+      lastReportText.includes('20.11.2026') &&
+      (lastReportText.includes('KUNLIK HISOBOT') || lastReportText.includes('СВОДКА ЗА ДЕНЬ')) &&
+      (lastReportText.includes('Buyurtmalar') || lastReportText.includes('Заказов')),
+      'Admin sendDaySummary(targetDate) sends Telegram report with formatted target date (DD.MM.YYYY) and metrics'
+    );
+
+    // 18E. Courier app route date picker & date filtering
+    runCourier(`
+      initCourierDatePicker();
+      const cYest = getCourierDateOffsetStr(-1);
+      const cToday = getCourierDateOffsetStr(0);
+
+      allCourierOrdersRaw = [
+        {
+          id: 'c_ord_1',
+          client: 'Courier Client Yest',
+          date: cYest + 'T09:00:00.000Z',
+          delivered: false,
+          status: 'delivering',
+          total: 50000,
+          payment: 'Naqd'
+        },
+        {
+          id: 'c_ord_2',
+          client: 'Courier Client Today',
+          date: cToday + 'T11:00:00.000Z',
+          delivered: false,
+          status: 'delivering',
+          total: 80000,
+          payment: 'Naqd'
+        }
+      ];
+
+      setCourierDateQuick('yesterday');
+      globalThis.__courierYestOrders = myOrders.map(o => o.client);
+      globalThis.__courierYestDate = selectedCourierDate;
+
+      setCourierDateQuick('today');
+      globalThis.__courierTodayOrders = myOrders.map(o => o.client);
+      globalThis.__courierTodayDate = selectedCourierDate;
+    `);
+
+    assert(
+      courierEnv.__courierYestOrders.includes('Courier Client Yest') &&
+      !courierEnv.__courierYestOrders.includes('Courier Client Today') &&
+      courierEnv.__courierTodayOrders.includes('Courier Client Today') &&
+      !courierEnv.__courierTodayOrders.includes('Courier Client Yest'),
+      'Courier app setCourierDateQuick accurately switches dates and filters route orders to the selected day'
+    );
+
+    // Clean up and restore state to today
+    runAdmin(`setDeliveryDateQuick('today');`);
+    runCourier(`setCourierDateQuick('today');`);
+  } catch (e) {
+    assert(false, 'Delivery Route Date Picker suite 18 failed', e.stack);
+  }
+}
+
 (async () => {
   await runOrderDatePickerTests();
+  await runDeliveryRouteDatePickerTests();
   await runAsyncAiTests();
   if (typeof runClientCheckoutRegression === 'function') await runClientCheckoutRegression();
   if (typeof globalThis.__runAdminRulesTest === 'function') await globalThis.__runAdminRulesTest();

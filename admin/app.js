@@ -10,9 +10,28 @@ function isConsignmentPayment(payment) {
   return p === 'консигнация' || p === 'qarz' || p === 'nasiya' || p === 'долг';
 }
 
+function parseLocalDate(dateParam) {
+  if (!dateParam) return new Date();
+  if (dateParam instanceof Date) return dateParam;
+  if (typeof dateParam === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateParam.trim())) {
+    const [y, m, d] = dateParam.trim().split('-').map(Number);
+    return new Date(y, m - 1, d, 12, 0, 0);
+  }
+  const d = new Date(dateParam);
+  return isNaN(d.getTime()) ? new Date() : d;
+}
+
+function isDateMatching(orderDate, targetDate) {
+  if (!orderDate) return false;
+  const od = new Date(orderDate);
+  if (isNaN(od.getTime())) return false;
+  const td = parseLocalDate(targetDate);
+  return od.toDateString() === td.toDateString();
+}
+
 function getDailyCashBreakdown(ordersList, targetDate = new Date()) {
-  const dObj = targetDate instanceof Date ? targetDate : new Date(targetDate);
-  const targetDayStr = isNaN(dObj.getTime()) ? new Date().toDateString() : dObj.toDateString();
+  const dObj = parseLocalDate(targetDate);
+  const targetDayStr = dObj.toDateString();
   const allOrders = Array.isArray(ordersList) ? ordersList : (state.orders || []);
   
   let immediateCashRev = 0;
@@ -121,6 +140,54 @@ function initOrderDatePicker() {
   updateOrderDatePills();
 }
 
+function initDeliveryDatePicker() {
+  if (!state.deliveryDate) state.deliveryDate = getLocalDateString(0);
+  const dateInput = document.getElementById('deliveryDateInput');
+  if (dateInput) {
+    dateInput.value = state.deliveryDate;
+  }
+  updateDeliveryDatePills();
+}
+
+function onDeliveryDateChange(val) {
+  if (val && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+    state.deliveryDate = val.trim();
+  } else {
+    state.deliveryDate = getLocalDateString(0);
+  }
+  updateDeliveryDatePills();
+  renderDelivery();
+}
+
+function setDeliveryDateQuick(type) {
+  if (type === 'yesterday') {
+    state.deliveryDate = getLocalDateString(-1);
+  } else if (type === 'tomorrow') {
+    state.deliveryDate = getLocalDateString(1);
+  } else {
+    state.deliveryDate = getLocalDateString(0);
+  }
+  const dateInput = document.getElementById('deliveryDateInput');
+  if (dateInput) dateInput.value = state.deliveryDate;
+  updateDeliveryDatePills();
+  renderDelivery();
+}
+
+function updateDeliveryDatePills() {
+  const currentVal = state.deliveryDate || getLocalDateString(0);
+  const yesterdayStr = getLocalDateString(-1);
+  const todayStr = getLocalDateString(0);
+  const tomorrowStr = getLocalDateString(1);
+
+  const pYesterday = document.getElementById('deliveryDatePill-yesterday');
+  const pToday = document.getElementById('deliveryDatePill-today');
+  const pTomorrow = document.getElementById('deliveryDatePill-tomorrow');
+
+  if (pYesterday) pYesterday.classList.toggle('selected', currentVal === yesterdayStr);
+  if (pToday) pToday.classList.toggle('selected', currentVal === todayStr || !currentVal);
+  if (pTomorrow) pTomorrow.classList.toggle('selected', currentVal === tomorrowStr);
+}
+
 if (typeof window !== 'undefined') {
   window.isConsignmentPayment = isConsignmentPayment;
   window.getDailyCashBreakdown = getDailyCashBreakdown;
@@ -130,6 +197,15 @@ if (typeof window !== 'undefined') {
   window.setOrderDateQuick = setOrderDateQuick;
   window.updateOrderDatePills = updateOrderDatePills;
   window.initOrderDatePicker = initOrderDatePicker;
+  window.initDeliveryDatePicker = initDeliveryDatePicker;
+  window.onDeliveryDateChange = onDeliveryDateChange;
+  window.setDeliveryDateQuick = setDeliveryDateQuick;
+  window.updateDeliveryDatePills = updateDeliveryDatePills;
+  window.isDateMatching = isDateMatching;
+  window.parseLocalDate = parseLocalDate;
+  window.sendDaySummary = sendDaySummary;
+  window.resetDelivery = resetDelivery;
+  window.optimizeAdminDeliveryRoute = optimizeAdminDeliveryRoute;
 }
 
 
@@ -220,6 +296,7 @@ let state={
   templates: [],
   couriers: [],
   agents: [],
+  deliveryDate: getLocalDateString(0),
   quantities:{},selectedPayment:'наличные',currentOrderId:null,dateFilter:'today',
 };
 
@@ -419,6 +496,7 @@ function printOrder(id) {
 function startApp(){
   try { loadCachedState(); } catch(e) {}
   try { initOrderDatePicker(); } catch(e) {}
+  try { initDeliveryDatePicker(); } catch(e) {}
   try { startRealtimeListeners(); } catch(e) { console.error("listeners err:", e); }
   try { initAiUiController(); } catch(e) { console.warn("AI UI init warn:", e); }
   try { loadBusinessRules(); updateAiTtsButton(); } catch(e) {}
@@ -739,29 +817,38 @@ function buildTgMsg(order){
 }
 
 // DAY SUMMARY TELEGRAM
-async function sendDaySummary(){
+async function sendDaySummary(targetDateParam){
   const tgToken=state.settings.tgToken || atob('ODc5NjU4ODA3MTpBQUc4Wl9SOGhQOUVTWlpfM0x4VWFrRDhQQ1hqNUM1WlA2WQ==');
   const tgChatId=state.settings.tgChatId || '483325961';
   if(!tgToken||!tgChatId){showToast('⚠️ ' + (lang === 'uz' ? 'Telegram sozlanmagan' : 'Настройте Telegram'),'error');return false;}
-  const today=new Date().toDateString();
-  const todayOrders=(state.orders || []).filter(o=>new Date(o.date).toDateString()===today);
-  const breakdown=getDailyCashBreakdown(state.orders, new Date());
-  const debts=(state.orders || []).filter(isDebtOrder);
-  const totalDebt=debts.reduce((s,o)=>s+(o.total||0)-(o.partialPaid||0),0);
+  
+  const targetDate = targetDateParam || state.deliveryDate || getLocalDateString(0);
+  const targetDateObj = parseLocalDate(targetDate);
+  let displayDateStr;
+  if (typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate.trim())) {
+    const [y, m, d] = targetDate.trim().split('-').map(Number);
+    displayDateStr = `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}.${y}`;
+  } else {
+    displayDateStr = targetDateObj.toLocaleDateString('ru-RU');
+  }
+
+  const dayOrders = (state.orders || []).filter(o => o && o.status !== 'cancelled' && o.date && isDateMatching(o.date, targetDate));
+  const breakdown = getDailyCashBreakdown(state.orders, targetDateObj);
+  const debts = (state.orders || []).filter(isDebtOrder);
+  const totalDebt = debts.reduce((s,o)=>s+(o.total||0)-(o.partialPaid||0),0);
   const prodTotals={};(PRODUCTS || []).forEach(p=>{prodTotals[p.id]=0;});
-  todayOrders.forEach(o=>(o.items || []).forEach(i=>{if(prodTotals[i.id]!==undefined)prodTotals[i.id]+=i.qty;}));
+  dayOrders.forEach(o=>(o.items || []).forEach(i=>{if(prodTotals[i.id]!==undefined)prodTotals[i.id]+=i.qty;}));
   const isUz = lang === 'uz';
   const prodLines=(PRODUCTS || []).map(p=>{
     const pName = isUz && p.nameUz ? p.nameUz : p.name;
     const pUnit = p.unit || (isUz ? 'kg' : 'кг');
     return prodTotals[p.id]>0?('  ' + (p.emoji||'') + ' ' + escapeHTML(pName) + ': <b>' + prodTotals[p.id] + escapeHTML(pUnit) + '</b>'):'';
   }).filter(Boolean);
-  const deliveredOrders = todayOrders.filter(o => o.status === 'done' || o.delivered);
+  const deliveredOrders = dayOrders.filter(o => o.status === 'done' || o.delivered);
   const deliveredClients = deliveredOrders.length > 0 ? deliveredOrders.map(o => '  👤 ' + escapeHTML(o.client)).join('\n') : (isUz ? '  Yetkazilganlar yo\'q' : '  Нет доставленных');
-  const d=new Date();
   const lines=[
-    '📊 <b>' + (isUz ? 'KUNLIK HISOBOT' : 'СВОДКА ЗА ДЕНЬ') + ' — ' + d.toLocaleDateString('ru-RU') + '</b>', '',
-    '📦 <b>' + (isUz ? 'Buyurtmalar' : 'Заказов') + ':</b> ' + todayOrders.length,
+    '📊 <b>' + (isUz ? 'KUNLIK HISOBOT' : 'СВОДКА ЗА ДЕНЬ') + ' — ' + displayDateStr + '</b>', '',
+    '📦 <b>' + (isUz ? 'Buyurtmalar' : 'Заказов') + ':</b> ' + dayOrders.length,
     '💵 <b>' + (isUz ? 'Naqd / Klik tushum' : 'Наличные / Клик') + ':</b> ' + fmt(breakdown.immediateCashRev) + ' so\'m',
     '🤝 <b>' + (isUz ? 'Bugun undirilgan qarzlar' : 'Взыскано долгов (сегодня)') + ':</b> ' + fmt(breakdown.repaidDebtRev) + ' so\'m',
     '💰 <b>' + (isUz ? 'JAMI KELIB TUSHGAN TUSHUM' : 'ИТОГО ПОСТУПИЛО (ВЫРУЧКА)') + ':</b> ' + fmt(breakdown.totalRealizedRev) + ' so\'m',
@@ -1352,33 +1439,55 @@ function applyPartialPayment(){
 }
 
 // DELIVERY
-function renderDelivery(customOrdersList){
-  const today=new Date().toDateString();
-  let todayOrders=(state.orders || []).filter(o=>{
+function renderDelivery(customOrdersList, targetDateStr){
+  const targetDate = targetDateStr || state.deliveryDate || getLocalDateString(0);
+  if (!state.deliveryDate) state.deliveryDate = targetDate;
+
+  // Sync date input and pills
+  const dateInput = document.getElementById('deliveryDateInput');
+  if (dateInput && dateInput.value !== targetDate) {
+    dateInput.value = targetDate;
+  }
+  updateDeliveryDatePills();
+
+  // Dynamic header title adapting to selected date
+  const titleEl = document.getElementById('deliveryHeaderTitle');
+  const isToday = targetDate === getLocalDateString(0);
+  if (titleEl) {
+    if (isToday) {
+      titleEl.textContent = lang === 'uz' ? 'Bugungi marshrut' : 'Маршрут на сегодня';
+    } else {
+      let formattedDate = targetDate;
+      const parts = String(targetDate).split('-');
+      if (parts.length === 3) formattedDate = `${parts[2]}.${parts[1]}.${parts[0]}`;
+      titleEl.textContent = lang === 'uz' ? `${formattedDate} marshruti` : `Маршрут на ${formattedDate}`;
+    }
+  }
+
+  let dayOrders = (state.orders || []).filter(o=>{
     if(!o || o.status==='cancelled' || !o.date) return false;
-    const d=new Date(o.date);
-    return !isNaN(d.getTime()) && d.toDateString()===today;
+    return isDateMatching(o.date, targetDate);
   });
   if (Array.isArray(customOrdersList)) {
-    todayOrders = customOrdersList;
-  } else if (typeof adminOptimizedRoute !== 'undefined' && adminOptimizedRoute && Array.isArray(adminOptimizedRoute.sortedOrders)) {
+    dayOrders = customOrdersList;
+  } else if (typeof adminOptimizedRoute !== 'undefined' && adminOptimizedRoute && Array.isArray(adminOptimizedRoute.sortedOrders) && isDateMatching(adminOptimizedRoute.date, targetDate)) {
     const orderRank = new Map();
     adminOptimizedRoute.sortedOrders.forEach((so, idx) => orderRank.set(String(so.id), { idx, stepNum: so.stepNum, distKm: so.distKm }));
-    todayOrders = todayOrders.map(o => {
+    dayOrders = dayOrders.map(o => {
       const r = orderRank.get(String(o.id));
       return r ? { ...o, stepNum: r.stepNum, distKm: r.distKm, _rank: r.idx } : { ...o, _rank: 9999 };
     }).sort((a, b) => a._rank - b._rank);
   }
-  const total=todayOrders.length;
-  const done=todayOrders.filter(o=>o.delivered || o.status === 'done').length;
+  const total=dayOrders.length;
+  const done=dayOrders.filter(o=>o.delivered || o.status === 'done').length;
   const countEl = document.getElementById('deliveryCount');
-  if (countEl) countEl.textContent=total-done||'';
+  if (countEl) countEl.textContent=isToday ? ((total-done)||'') : '';
   const subtitleEl = document.getElementById('deliverySubtitle');
   if (subtitleEl) subtitleEl.textContent=`${lang==='uz'?'Jami':'Всего'}: ${total} · ${lang==='uz'?'Bajarildi':'Доставлено'}: ${done}`;
   const list=document.getElementById('deliveryList');
   if(!list) return;
-  if(!total){list.innerHTML=`<div class="empty"><div class="empty-icon">🚚</div><div class="empty-text">${T[lang]?.noOrders || 'Bugun buyurtma yo\'q'}</div></div>`;return;}
-  list.innerHTML=todayOrders.map((o,i)=>{
+  if(!total){list.innerHTML=`<div class="empty"><div class="empty-icon">🚚</div><div class="empty-text">${lang==='uz' ? (isToday ? 'Bugun buyurtma yo\'q' : 'Tanlangan sanada buyurtma yo\'q') : (isToday ? 'Нет заказов сегодня' : 'Нет заказов на выбранную дату')}</div></div>`;return;}
+  list.innerHTML=dayOrders.map((o,i)=>{
     const isDone = !!(o.delivered || o.status === 'done');
     const oId = String(o.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
     const itemsText = (o.items || []).map(it=>`${it.emoji || '🥗'}${it.qty}${it.unit||'кг'}`).join(' ');
@@ -1418,9 +1527,9 @@ function markDelivered(id){
   } catch (e) {}
 }
 function resetDelivery(){
-  const today=new Date().toDateString();
+  const targetDate = state.deliveryDate || getLocalDateString(0);
   const batch = db.batch();
-  (state.orders || []).filter(o=>o && o.date && o.status!=='cancelled' && new Date(o.date).toDateString()===today).forEach(o=>{
+  (state.orders || []).filter(o=>o && o.date && o.status!=='cancelled' && isDateMatching(o.date, targetDate)).forEach(o=>{
     o.delivered=false; if(o.status==='done') o.status='new';
     batch.update(db.collection('orders').doc(String(o.id)), {delivered:false, status:o.status});
   });
@@ -3743,10 +3852,10 @@ function quickOrderForClient(clientId) {
 let adminOptimizedRoute = null;
 
 function optimizeAdminDeliveryRoute() {
-  const today = new Date().toDateString();
-  const todayOrders = (state.orders || []).filter(o => new Date(o.date).toDateString() === today);
-  if (!todayOrders.length) {
-    showToast(lang === 'uz' ? "Bugun yetkaziladigan buyurtmalar yo'q" : 'Нет заказов на сегодня', 'info');
+  const targetDate = state.deliveryDate || getLocalDateString(0);
+  const dayOrders = (state.orders || []).filter(o => o && o.date && o.status !== 'cancelled' && isDateMatching(o.date, targetDate));
+  if (!dayOrders.length) {
+    showToast(lang === 'uz' ? "Tanlangan kunda yetkaziladigan buyurtmalar yo'q" : 'Нет заказов на выбранную дату', 'info');
     return;
   }
 
@@ -3755,7 +3864,7 @@ function optimizeAdminDeliveryRoute() {
   const withCoords = [];
   const withoutCoords = [];
 
-  todayOrders.forEach(o => {
+  dayOrders.forEach(o => {
     let lat = null, lng = null;
     if (o.lat && o.lng) {
       lat = parseFloat(o.lat); lng = parseFloat(o.lng);
@@ -3817,6 +3926,7 @@ function optimizeAdminDeliveryRoute() {
   const yandexUrl = `https://yandex.ru/maps/?rtext=${yandexPoints.join('~')}&rtt=auto`;
 
   adminOptimizedRoute = {
+    date: targetDate,
     totalKm: Math.round(totalKm * 10) / 10,
     count: sorted.length,
     yandexUrl,
