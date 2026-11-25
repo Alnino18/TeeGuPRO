@@ -175,6 +175,26 @@
     <div class="favorites-strip" id="favoritesStrip"></div>
     <hr class="divider">
   </div>
+  <!-- ORDER DATE PICKER -->
+  <div class="card" style="margin-bottom:12px;padding:12px 14px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <div style="font-weight:700;font-size:13px;display:flex;align-items:center;gap:6px;">
+        📅 <span class="t" data-ru="Дата заказа" data-uz="Buyurtma sanasi">Дата заказа</span>
+      </div>
+      <div style="display:flex;gap:4px;">
+        <button type="button" class="pill" id="orderDatePill-yesterday" onclick="setOrderDateQuick('yesterday')" style="padding:4px 8px;font-size:11px;">
+          <span class="t" data-ru="Вчера" data-uz="Kecha">Kecha</span>
+        </button>
+        <button type="button" class="pill selected" id="orderDatePill-today" onclick="setOrderDateQuick('today')" style="padding:4px 8px;font-size:11px;">
+          <span class="t" data-ru="Сегодня" data-uz="Bugun">Bugun</span>
+        </button>
+        <button type="button" class="pill" id="orderDatePill-tomorrow" onclick="setOrderDateQuick('tomorrow')" style="padding:4px 8px;font-size:11px;">
+          <span class="t" data-ru="Завтра" data-uz="Ertaga">Ertaga</span>
+        </button>
+      </div>
+    </div>
+    <input type="date" class="form-input" id="orderDateInput" onchange="updateOrderDatePills()" style="padding:8px 12px;font-size:14px;font-weight:600;border-radius:10px;">
+  </div>
   <div class="card">
     <div class="card-header">
       <div>
@@ -748,6 +768,10 @@
       <label class="form-label">Клиент</label>
       <select class="form-input" id="editOrderClient"></select>
     </div>
+    <div class="form-group">
+      <label class="form-label t" data-ru="Дата заказа" data-uz="Buyurtma sanasi">Дата заказа</label>
+      <input type="date" class="form-input" id="editOrderDate">
+    </div>
     <div id="editOrderQtys" style="margin-bottom:14px"></div>
     <div class="form-group">
       <label class="form-label">Оплата</label>
@@ -1128,7 +1152,7 @@
   </div>
 </div>
 
-<script src="app.js?v=19"></script>
+<script src="app.js?v=20"></script>
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

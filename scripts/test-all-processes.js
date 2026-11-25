@@ -2070,7 +2070,7 @@ try {
   // 16G. Service Worker sw.js v27: CDN caching, runtime caching and navigation fallback
   const swCodeStr = fs.readFileSync('sw.js', 'utf8');
   assert(
-    swCodeStr.includes("CACHE = 'salat-v27'") &&
+    (/CACHE\s*=\s*'salat-v2[7-9]'/.test(swCodeStr) || swCodeStr.includes("CACHE = 'salat-v27'") || swCodeStr.includes("CACHE = 'salat-v28'")) &&
     swCodeStr.includes('CDN_ASSETS') &&
     swCodeStr.includes('firebase-app-compat.js') &&
     swCodeStr.includes('getNavigationFallback') &&
@@ -2082,7 +2082,118 @@ try {
   assert(false, 'Full offline PWA suite 16 failed', e.stack);
 }
 
+
+// =========================================================================
+// 17. ORDER DATE / DAY PICKER ("KUN SANA TANLASH")
+// =========================================================================
+async function runOrderDatePickerTests() {
+  console.log('\n--- 17. Testing Order Date/Day Picker (Admin & Agent) ---');
+  try {
+    // 17A. Admin quick date pills (yesterday, today, tomorrow)
+    runAdmin(`
+      setOrderDateQuick('yesterday');
+      globalThis.__adminYesterdayVal = document.getElementById('orderDateInput')?.value;
+      globalThis.__yesterdayPillActive = document.getElementById('orderDatePill-yesterday')?.classList.contains('selected') || document.getElementById('orderDatePill-yesterday')?.classList.contains('active');
+
+      setOrderDateQuick('tomorrow');
+      globalThis.__adminTomorrowVal = document.getElementById('orderDateInput')?.value;
+      globalThis.__tomorrowPillActive = document.getElementById('orderDatePill-tomorrow')?.classList.contains('selected') || document.getElementById('orderDatePill-tomorrow')?.classList.contains('active');
+
+      setOrderDateQuick('today');
+      globalThis.__adminTodayVal = document.getElementById('orderDateInput')?.value;
+      globalThis.__todayPillActive = document.getElementById('orderDatePill-today')?.classList.contains('selected') || document.getElementById('orderDatePill-today')?.classList.contains('active');
+    `);
+
+    assert(
+      adminEnv.__yesterdayPillActive && adminEnv.__tomorrowPillActive && adminEnv.__todayPillActive &&
+      /\d{4}-\d{2}-\d{2}/.test(adminEnv.__adminYesterdayVal) &&
+      /\d{4}-\d{2}-\d{2}/.test(adminEnv.__adminTomorrowVal) &&
+      /\d{4}-\d{2}-\d{2}/.test(adminEnv.__adminTodayVal),
+      'Admin setOrderDateQuick correctly updates orderDateInput and toggles quick-tap pills (Kecha/Bugun/Ertaga)'
+    );
+
+    // 17B. Admin submitOrder records custom selected date and resets to today
+    runAdmin(`
+      isOrderSubmitting = false;
+      document.getElementById('clientSelect').value = state.clients[0].id;
+      state.selectedPayment = 'наличные';
+      state.quantities = { funchoza: 2 };
+      document.getElementById('orderDateInput').value = '2026-11-20';
+      globalThis.__preOrdersCount = state.orders.length;
+
+      const _origCommit = commitAdminOrderAndStock;
+      commitAdminOrderAndStock = function(order, client, ruleCheck) {
+        state.orders.unshift(order);
+        globalThis.__latestAdminOrder = order;
+        return _origCommit.apply(this, arguments);
+      };
+    `);
+    await runAdmin(`submitOrder();`);
+    await new Promise(r => setTimeout(r, 20));
+
+    const createdAdminOrder = runAdmin(`globalThis.__latestAdminOrder || state.orders[0]`);
+    const adminDateInputAfter = runAdmin(`document.getElementById('orderDateInput')?.value`);
+    assert(
+      createdAdminOrder && createdAdminOrder.date.startsWith('2026-11-20') &&
+      adminDateInputAfter !== '2026-11-20' && /\d{4}-\d{2}-\d{2}/.test(adminDateInputAfter),
+      `Admin submitOrder successfully registered order under selected date 2026-11-20 and reset input back to today`
+    );
+
+    // 17C. Admin editOrderModal edits order date
+    runAdmin(`
+      const editTargetId = globalThis.__latestAdminOrder ? globalThis.__latestAdminOrder.id : state.orders[0].id;
+      editingOrderId = editTargetId;
+      openEditOrderModal(editTargetId);
+      globalThis.__editDatePrePop = document.getElementById('editOrderDate')?.value;
+      document.getElementById('editOrderDate').value = '2026-11-22';
+      saveEditOrder();
+    `);
+    const updatedAdminOrder = runAdmin(`state.orders.find(o => o.id === editingOrderId)`);
+    assert(
+      adminEnv.__editDatePrePop === '2026-11-20' &&
+      updatedAdminOrder && updatedAdminOrder.date.startsWith('2026-11-22'),
+      'Admin openEditOrderModal pre-populated editOrderDate and saveEditOrder committed edited date 2026-11-22'
+    );
+
+    // 17D. Agent submitOrder records selected agentOrderDate and resets to today
+    runAgent(`
+      document.getElementById('orderClient').value = 'Alfraganus Cafe — +998901234567';
+      document.getElementById('orderPayment').value = 'Naqd';
+      cart = { funchoza: 2.0 };
+      document.getElementById('agentOrderDate').value = '2026-11-19';
+      globalThis.__agentPreOrdersLen = myOrders.length;
+
+      const _origBatch = db.batch;
+      db.batch = function() {
+        const b = _origBatch.apply(this, arguments);
+        const _origSet = b.set;
+        b.set = function(ref, data) {
+          if (data && data.items && data.total !== undefined) {
+            globalThis.__createdAgentOrder = data;
+            myOrders.unshift(data);
+          }
+          return _origSet.apply(this, arguments);
+        };
+        return b;
+      };
+    `);
+    await runAgent(`submitOrder();`);
+    await new Promise(r => setTimeout(r, 20));
+
+    const createdAgentOrder = runAgent(`globalThis.__createdAgentOrder || myOrders[0]`);
+    const agentDateInputAfter = runAgent(`document.getElementById('agentOrderDate')?.value`);
+    assert(
+      createdAgentOrder && createdAgentOrder.date.startsWith('2026-11-19') &&
+      agentDateInputAfter !== '2026-11-19' && /\d{4}-\d{2}-\d{2}/.test(agentDateInputAfter),
+      'Agent submitOrder recorded custom date 2026-11-19 and reset agentOrderDate back to today'
+    );
+  } catch (e) {
+    assert(false, 'Order Date/Day Picker suite 17 failed', e.stack);
+  }
+}
+
 (async () => {
+  await runOrderDatePickerTests();
   await runAsyncAiTests();
   if (typeof runClientCheckoutRegression === 'function') await runClientCheckoutRegression();
   if (typeof globalThis.__runAdminRulesTest === 'function') await globalThis.__runAdminRulesTest();

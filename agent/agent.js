@@ -84,7 +84,23 @@ db.collection('agents').onSnapshot(snap => {
   alert("Firebase xatosi: " + err.message + "\nIltimos, Firebase Rules'da agents uchun ruxsat borligini tekshiring.");
 });
 
+function getTodayDateString() {
+  const d = new Date();
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function initAgentDateInput() {
+  const el = document.getElementById('agentOrderDate');
+  if (el && !el.value) {
+    el.value = getTodayDateString();
+  }
+}
+
 function init() {
+  initAgentDateInput();
   if (loggedAgentName) {
     showMainScreen();
     startListeners();
@@ -102,6 +118,7 @@ function showMainScreen() {
   document.getElementById('loginScreen').style.display = 'none';
   document.getElementById('mainScreen').style.display = 'block';
   document.getElementById('agentNameDisplay').innerText = loggedAgentName;
+  initAgentDateInput();
 }
 
 function login() {
@@ -379,9 +396,20 @@ function submitOrder() {
 
   const orderId = Date.now();
   const isDebt = payment === 'Qarz' || payment === 'консигнация';
+
+  let orderDateIso = new Date().toISOString();
+  const dateInputEl = document.getElementById('agentOrderDate');
+  const selectedDateVal = dateInputEl ? dateInputEl.value : '';
+  if (selectedDateVal && /^\d{4}-\d{2}-\d{2}$/.test(selectedDateVal)) {
+    const now = new Date();
+    const [yr, mo, da] = selectedDateVal.split('-').map(Number);
+    const targetDate = new Date(yr, mo - 1, da, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
+    orderDateIso = targetDate.toISOString();
+  }
+
   const orderData = {
     id: orderId,
-    date: new Date().toISOString(),
+    date: orderDateIso,
     client: cName,
     clientId: finalClientId,
     phone: cPhone,
@@ -470,6 +498,7 @@ function submitOrder() {
         if(document.getElementById('orderAddress')) document.getElementById('orderAddress').value = '';
         if(document.getElementById('orderNote')) document.getElementById('orderNote').value = '';
         if(document.getElementById('orderPayment')) document.getElementById('orderPayment').value = 'Naqd';
+        if(document.getElementById('agentOrderDate')) document.getElementById('agentOrderDate').value = getTodayDateString();
         if(document.getElementById('coordDisplay')) document.getElementById('coordDisplay').style.display = 'none';
       } catch(e) {}
       

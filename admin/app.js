@@ -72,11 +72,64 @@ function getDailyCashBreakdown(ordersList, targetDate = new Date()) {
   };
 }
 
+function getLocalDateString(offsetDays = 0) {
+  const d = new Date();
+  if (offsetDays !== 0) {
+    d.setDate(d.getDate() + offsetDays);
+  }
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function setOrderDateQuick(dayType) {
+  const dateInput = document.getElementById('orderDateInput');
+  if (!dateInput) return;
+  if (dayType === 'yesterday') {
+    dateInput.value = getLocalDateString(-1);
+  } else if (dayType === 'tomorrow') {
+    dateInput.value = getLocalDateString(1);
+  } else {
+    dateInput.value = getLocalDateString(0);
+  }
+  updateOrderDatePills();
+}
+
+function updateOrderDatePills() {
+  const dateInput = document.getElementById('orderDateInput');
+  if (!dateInput) return;
+  const currentVal = dateInput.value;
+  const yesterdayStr = getLocalDateString(-1);
+  const todayStr = getLocalDateString(0);
+  const tomorrowStr = getLocalDateString(1);
+
+  const pYesterday = document.getElementById('orderDatePill-yesterday');
+  const pToday = document.getElementById('orderDatePill-today');
+  const pTomorrow = document.getElementById('orderDatePill-tomorrow');
+
+  if (pYesterday) pYesterday.classList.toggle('selected', currentVal === yesterdayStr);
+  if (pToday) pToday.classList.toggle('selected', currentVal === todayStr || !currentVal);
+  if (pTomorrow) pTomorrow.classList.toggle('selected', currentVal === tomorrowStr);
+}
+
+function initOrderDatePicker() {
+  const dateInput = document.getElementById('orderDateInput');
+  if (dateInput) {
+    dateInput.value = getLocalDateString(0);
+  }
+  updateOrderDatePills();
+}
+
 if (typeof window !== 'undefined') {
   window.isConsignmentPayment = isConsignmentPayment;
   window.getDailyCashBreakdown = getDailyCashBreakdown;
   window.updateOnlineIndicator = updateOnlineIndicator;
   window.loadCachedState = loadCachedState;
+  window.getLocalDateString = getLocalDateString;
+  window.setOrderDateQuick = setOrderDateQuick;
+  window.updateOrderDatePills = updateOrderDatePills;
+  window.initOrderDatePicker = initOrderDatePicker;
 }
 
 
@@ -365,6 +418,7 @@ function printOrder(id) {
 // INIT
 function startApp(){
   try { loadCachedState(); } catch(e) {}
+  try { initOrderDatePicker(); } catch(e) {}
   try { startRealtimeListeners(); } catch(e) { console.error("listeners err:", e); }
   try { initAiUiController(); } catch(e) { console.warn("AI UI init warn:", e); }
   try { loadBusinessRules(); updateAiTtsButton(); } catch(e) {}
@@ -603,8 +657,19 @@ async function submitOrder(){
   if(btn){btn.innerHTML='<div class="spinner"></div>';btn.disabled=true;}
   try {
     const selectedCourier = document.getElementById('orderCourier')?.value || '';
+    let orderDateIso = new Date().toISOString();
+    const dateInput = document.getElementById('orderDateInput');
+    if (dateInput && dateInput.value && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.value.trim())) {
+      const parts = dateInput.value.trim().split('-').map(Number);
+      if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
+        const [year, month, day] = parts;
+        const now = new Date();
+        const localTarget = new Date(year, month - 1, day, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
+        orderDateIso = localTarget.toISOString();
+      }
+    }
     const order={
-      id:Date.now(),date:new Date().toISOString(),
+      id:Date.now(),date:orderDateIso,
       client:client.name,clientId:client.id,
       phone:document.getElementById('clientPhone').value||client.phone||'',
       type:document.getElementById('clientType').value,
@@ -937,6 +1002,7 @@ function copyOrder(id){
   document.getElementById('orderNote').value=o.note||'';
   renderProductsGrid();
   items.forEach(i=>{const el=document.getElementById('qty-'+i.id);if(el)el.textContent=i.qty;const pc=document.getElementById('pc-'+i.id);if(pc&&i.qty>0)pc.classList.add('selected');});
+  try { initOrderDatePicker(); } catch(e) {}
   updateSummary();showPage('new-order');
   showToast('📋 '+(lang==='uz'?'Nusxa olindi':'Скопировано'),'info');
 }
@@ -959,6 +1025,22 @@ function openEditOrderModal(id){
       editSel.insertAdjacentHTML('beforeend', `<option value="${escapeAttr(o.clientId)}">${escapeHTML(o.client || 'Mijoz')}</option>`);
     }
     editSel.value = o.clientId || '';
+  }
+  const editDateEl = document.getElementById('editOrderDate');
+  if (editDateEl) {
+    if (o.date) {
+      const od = new Date(o.date);
+      if (!isNaN(od.getTime())) {
+        const yyyy = od.getFullYear();
+        const mm = String(od.getMonth() + 1).padStart(2, '0');
+        const dd = String(od.getDate()).padStart(2, '0');
+        editDateEl.value = `${yyyy}-${mm}-${dd}`;
+      } else {
+        editDateEl.value = getLocalDateString(0);
+      }
+    } else {
+      editDateEl.value = getLocalDateString(0);
+    }
   }
   const cEl = document.getElementById('editOrderCourier');
   if (cEl) {
@@ -1001,6 +1083,18 @@ function saveEditOrder(){
   const clientId=document.getElementById('editOrderClient').value;
   const client=state.clients.find(c=>c.id==clientId);
   if(clientId&&client){o.clientId=client.id;o.client=client.name;}
+  const editDateInput = document.getElementById('editOrderDate');
+  if (editDateInput && editDateInput.value && /^\d{4}-\d{2}-\d{2}$/.test(editDateInput.value.trim())) {
+    const parts = editDateInput.value.trim().split('-').map(Number);
+    if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
+      const [year, month, day] = parts;
+      const prevD = o.date ? new Date(o.date) : new Date();
+      const hours = !isNaN(prevD.getTime()) ? prevD.getHours() : 12;
+      const minutes = !isNaN(prevD.getTime()) ? prevD.getMinutes() : 0;
+      const seconds = !isNaN(prevD.getTime()) ? prevD.getSeconds() : 0;
+      o.date = new Date(year, month - 1, day, hours, minutes, seconds).toISOString();
+    }
+  }
   o.payment=document.getElementById('editOrderPayment').value;
   o.note=document.getElementById('editOrderNote').value;
   const courierName = document.getElementById('editOrderCourier').value;
@@ -2501,7 +2595,17 @@ function updateBadges(){
   if (typeof updateWarehouseBadge === 'function') updateWarehouseBadge();
 }
 function resetOrder(){
-  const oc=document.getElementById('orderCourier');if(oc)oc.value='';state.quantities={};state.selectedPayment='наличные';document.getElementById('clientSelect').value='';document.getElementById('clientPhone').value='';document.getElementById('orderNote').value='';document.getElementById('summaryBlock').style.display='none';renderProductsGrid();document.querySelectorAll('.payment-pills .pill').forEach((p,i)=>p.classList.toggle('selected',i===0));}
+  const oc=document.getElementById('orderCourier');if(oc)oc.value='';
+  state.quantities={};
+  state.selectedPayment='наличные';
+  const cs=document.getElementById('clientSelect');if(cs)cs.value='';
+  const cp=document.getElementById('clientPhone');if(cp)cp.value='';
+  const on=document.getElementById('orderNote');if(on)on.value='';
+  const sb=document.getElementById('summaryBlock');if(sb)sb.style.display='none';
+  renderProductsGrid();
+  document.querySelectorAll('.payment-pills .pill').forEach((p,i)=>p.classList.toggle('selected',i===0));
+  try { initOrderDatePicker(); } catch(e) {}
+}
 function showToast(msg,type='info'){const t=document.getElementById('toast');t.textContent=msg;t.className='toast '+type+' show';setTimeout(()=>t.className='toast '+type,3000);}
 function openModal(id){document.getElementById(id).classList.add('open');}
 function closeModal(id){document.getElementById(id).classList.remove('open');}
