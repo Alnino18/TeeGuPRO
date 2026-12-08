@@ -209,8 +209,11 @@ if (typeof window !== 'undefined') {
 }
 
 
-// --- AUTHENTICATION LOGIC ---
+// --- AUTHENTICATION & ROLES LOGIC ---
 const ADMIN_HASH = "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9"; // admin123
+let currentUserRole = 'admin';
+let currentUserEmail = '';
+let appInitialized = false;
 
 async function sha256(message) {
     const msgBuffer = new TextEncoder().encode(message);
@@ -219,28 +222,204 @@ async function sha256(message) {
     return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function checkAdminPassword() {
-  const pwd = document.getElementById('adminPasswordInput').value;
-  if(!pwd) return;
-  const hash = await sha256(pwd);
-  if(hash === ADMIN_HASH) {
-    localStorage.setItem('adminAuth', hash);
-    document.getElementById('loginOverlay').style.opacity = '0';
-    setTimeout(() => { document.getElementById('loginOverlay').style.display = 'none'; }, 300);
-    init(); // call the main init function
+function resolveUserRole(email) {
+  const roles = state.settings && state.settings.authRoles;
+  if (!roles || typeof roles !== 'object' || Object.keys(roles).length === 0) {
+    return 'admin'; // default to admin if authRoles is unset/empty so owner isn't locked out
+  }
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized) return 'admin';
+  for (const [k, v] of Object.entries(roles)) {
+    if (String(k).trim().toLowerCase() === normalized) {
+      return v === 'operator' ? 'operator' : 'admin';
+    }
+  }
+  return 'operator';
+}
+
+function requireAdminRole() {
+  if (currentUserRole === 'operator') {
+    showToast(lang === 'uz' ? '⛔ Bu amal faqat Admin uchun' : '⛔ Только для администратора', 'error');
+    return false;
+  }
+  return true;
+}
+
+function applyRoleRestrictions() {
+  const isOp = currentUserRole === 'operator';
+  document.body.classList.toggle('role-operator', isOp);
+
+  const badge = document.getElementById('userRoleBadge');
+  if (badge) {
+    badge.style.display = 'inline-block';
+    const shortEmail = currentUserEmail && currentUserEmail !== 'PIN'
+      ? ` (${currentUserEmail.split('@')[0]})`
+      : '';
+    badge.textContent = (isOp ? '👤 Operator' : '👑 Admin') + shortEmail;
+    badge.style.background = isOp ? 'rgba(247,168,74,0.16)' : 'rgba(123,97,255,0.16)';
+    badge.style.color = isOp ? 'var(--orange)' : 'var(--accent2)';
+    badge.style.borderColor = isOp ? 'rgba(247,168,74,0.35)' : 'rgba(123,97,255,0.35)';
+  }
+  const logoutBtn = document.getElementById('btnLogout');
+  if (logoutBtn) logoutBtn.style.display = 'flex';
+
+  // Hide or show admin-only navigation & settings controls
+  const settingsTab = document.querySelector('.tab[data-page="settings"]');
+  const aiTab = document.querySelector('.tab[data-page="ai"]');
+  const btnHeaderSettings = document.getElementById('btnHeaderSettings');
+  const btnHeaderAi = document.getElementById('btnHeaderAi');
+  const rolesCard = document.getElementById('settingsRolesCard');
+
+  if (settingsTab) settingsTab.style.display = isOp ? 'none' : '';
+  if (aiTab) aiTab.style.display = isOp ? 'none' : '';
+  if (btnHeaderSettings) btnHeaderSettings.style.display = isOp ? 'none' : '';
+  if (btnHeaderAi) btnHeaderAi.style.display = isOp ? 'none' : '';
+  if (rolesCard) rolesCard.style.display = isOp ? 'none' : '';
+
+  if (isOp) {
+    const activePage = document.querySelector('.page.active')?.id;
+    if (activePage === 'page-settings' || activePage === 'page-ai') {
+      showPage('dashboard');
+    }
   } else {
-    document.getElementById('loginError').style.display = 'block';
+    renderAuthRoles();
   }
 }
 
-function verifyAuth() {
-  const auth = localStorage.getItem('adminAuth');
-  if(auth === ADMIN_HASH) {
-    document.getElementById('loginOverlay').style.display = 'none';
-    init();
-  } else {
-    document.getElementById('loginOverlay').style.display = 'flex';
+function showAuthenticatedApp(email, isPinFallback = false) {
+  currentUserEmail = isPinFallback ? 'PIN' : (email || '');
+  currentUserRole = isPinFallback ? 'admin' : resolveUserRole(currentUserEmail);
+  const overlay = document.getElementById('loginOverlay');
+  if (overlay) {
+    overlay.style.opacity = '0';
+    setTimeout(() => { overlay.style.display = 'none'; }, 300);
   }
+  if (!appInitialized) {
+    appInitialized = true;
+    init();
+  }
+  applyRoleRestrictions();
+}
+
+async function loginWithFirebaseAuth() {
+  const email = document.getElementById('authEmailInput')?.value.trim();
+  const pwd = document.getElementById('authPasswordInput')?.value || '';
+  const errEl = document.getElementById('loginError');
+  const btn = document.getElementById('btnFirebaseLogin');
+  if (!email || !pwd) {
+    if (errEl) { errEl.textContent = "❌ Email va parolni kiriting!"; errEl.style.display = 'block'; }
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Tekshirilmoqda...'; }
+  if (errEl) errEl.style.display = 'none';
+  try {
+    if (typeof firebase.auth !== 'function') throw new Error('Firebase Auth yuklanmagan');
+    await firebase.auth().signInWithEmailAndPassword(email, pwd);
+    // onAuthStateChanged handles showing the app
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = '❌ ' + (e?.message || "Email yoki parol noto'g'ri!");
+      errEl.style.display = 'block';
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Kirish'; }
+  }
+}
+
+async function checkAdminPassword() {
+  const pwd = document.getElementById('adminPasswordInput')?.value || '';
+  if (!pwd) return;
+  const hash = await sha256(pwd);
+  if (hash === ADMIN_HASH) {
+    localStorage.setItem('adminAuth', hash);
+    showAuthenticatedApp('PIN', true);
+  } else {
+    const errEl = document.getElementById('loginError');
+    if (errEl) {
+      errEl.textContent = "❌ Noto'g'ri PIN parol!";
+      errEl.style.display = 'block';
+    }
+  }
+}
+
+async function logoutAuth() {
+  if (!confirm(lang === 'uz' ? 'Tizimdan chiqmoqchimisiz?' : 'Выйти из системы?')) return;
+  localStorage.removeItem('adminAuth');
+  try {
+    if (typeof firebase.auth === 'function' && firebase.auth().currentUser) {
+      await firebase.auth().signOut();
+    }
+  } catch (e) {}
+  location.reload();
+}
+
+function verifyAuth() {
+  const overlay = document.getElementById('loginOverlay');
+  if (typeof firebase.auth === 'function') {
+    firebase.auth().onAuthStateChanged(user => {
+      if (user) {
+        showAuthenticatedApp(user.email || '', false);
+      } else if (localStorage.getItem('adminAuth') === ADMIN_HASH) {
+        showAuthenticatedApp('PIN', true);
+      } else if (overlay) {
+        overlay.style.opacity = '1';
+        overlay.style.display = 'flex';
+      }
+    });
+  } else if (localStorage.getItem('adminAuth') === ADMIN_HASH) {
+    showAuthenticatedApp('PIN', true);
+  } else if (overlay) {
+    overlay.style.display = 'flex';
+  }
+}
+
+function renderAuthRoles() {
+  const listEl = document.getElementById('authRolesList');
+  if (!listEl) return;
+  const roles = (state.settings && state.settings.authRoles) || {};
+  const entries = Object.entries(roles);
+  if (!entries.length) {
+    listEl.innerHTML = `<div style="font-size:12px;color:var(--text3);">Hozircha rollar belgilanmagan (barcha foydalanuvchilar Admin).</div>`;
+    return;
+  }
+  listEl.innerHTML = entries.map(([email, role]) => {
+    const safeEmail = escapeHTML(email);
+    const badgeColor = role === 'operator' ? 'var(--orange)' : 'var(--accent2)';
+    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px;">
+      <span>${safeEmail}</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span style="font-size:11px;font-weight:700;color:${badgeColor};text-transform:uppercase;">${escapeHTML(role)}</span>
+        <button class="btn btn-outline btn-sm" onclick="removeAuthRole('${safeEmail.replace(/'/g, "\\'")}')">🗑</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function saveAuthRole() {
+  if (!requireAdminRole()) return;
+  const email = document.getElementById('newRoleEmail')?.value.trim().toLowerCase();
+  const role = document.getElementById('newRoleSelect')?.value === 'admin' ? 'admin' : 'operator';
+  if (!email || !email.includes('@')) {
+    showToast("To'g'ri email kiriting", 'error');
+    return;
+  }
+  if (!state.settings.authRoles || typeof state.settings.authRoles !== 'object') {
+    state.settings.authRoles = {};
+  }
+  state.settings.authRoles[email] = role;
+  await db.collection('settings').doc('main').set({ authRoles: state.settings.authRoles }, { merge: true });
+  document.getElementById('newRoleEmail').value = '';
+  renderAuthRoles();
+  showToast(`✅ ${email} -> ${role}`, 'success');
+}
+
+async function removeAuthRole(email) {
+  if (!requireAdminRole()) return;
+  if (!state.settings.authRoles) return;
+  delete state.settings.authRoles[email];
+  await db.collection('settings').doc('main').set({ authRoles: state.settings.authRoles }, { merge: true });
+  renderAuthRoles();
+  showToast('🗑 Rol o\'chirildi', 'info');
 }
 
 
@@ -334,6 +513,74 @@ loadCachedState();
 
 // Real-time Listeners (started after authentication and script init)
 let realtimeListenersStarted = false;
+let ordersWindowDays = 30;
+let ordersUnsubscribe = null;
+
+function updateOrdersWindowUI() {
+  document.querySelectorAll('.orders-win-pill').forEach(btn => {
+    const val = btn.dataset.days;
+    const isSelected = String(ordersWindowDays) === String(val);
+    btn.classList.toggle('selected', isSelected);
+  });
+  const btnMoreOrders = document.getElementById('btnOrdersLoadMoreWindow');
+  const btnMoreDebts = document.getElementById('btnDebtsLoadMoreWindow');
+  const debtsLabel = document.getElementById('debtsWindowLabel');
+  const isAll = ordersWindowDays === 'all';
+  if (btnMoreOrders) btnMoreOrders.style.display = isAll ? 'none' : '';
+  if (btnMoreDebts) btnMoreDebts.style.display = isAll ? 'none' : '';
+  if (debtsLabel) {
+    debtsLabel.textContent = isAll
+      ? (lang === 'uz' ? "Barcha buyurtmalar bo'yicha" : 'По всем заказам')
+      : (lang === 'uz' ? `Oxirgi ${ordersWindowDays} kunlik buyurtmalar bo'yicha` : `За последние ${ordersWindowDays} дней`);
+  }
+}
+
+function setOrdersWindowDays(days) {
+  ordersWindowDays = days === 'all' ? 'all' : Math.max(1, Number(days) || 30);
+  attachOrdersListener();
+}
+
+function loadMoreOrdersWindow(extraDays = 30) {
+  if (ordersWindowDays === 'all') return;
+  setOrdersWindowDays(Number(ordersWindowDays) + (Number(extraDays) || 30));
+}
+
+function attachOrdersListener() {
+  if (typeof ordersUnsubscribe === 'function') {
+    try { ordersUnsubscribe(); } catch (e) {}
+    ordersUnsubscribe = null;
+  }
+  updateOrdersWindowUI();
+
+  let query = db.collection('orders');
+  if (ordersWindowDays !== 'all') {
+    const cutoffIso = new Date(Date.now() - Number(ordersWindowDays) * 86400000).toISOString();
+    query = query.where('date', '>=', cutoffIso).orderBy('date', 'desc');
+  } else {
+    query = query.orderBy('date', 'desc');
+  }
+
+  ordersUnsubscribe = query.onSnapshot(snap => {
+    isOrdersLoaded = true;
+    state.orders = snap.docs.map(d => {
+      const data = d.data();
+      if (!data.id) data.id = d.id;
+      return data;
+    }).sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+    try { localStorage.setItem('teegu_cached_orders', JSON.stringify(state.orders)); } catch(e) {}
+    try { renderOrdersList(); } catch(e) { console.error("renderOrdersList error:", e); }
+    try { renderClientsList(); } catch(e) { console.error("renderClientsList error:", e); }
+    try { renderStats(); } catch(e) { console.error("renderStats error:", e); }
+    try { renderDebts(); } catch(e) { console.error("renderDebts error:", e); }
+    try { renderDelivery(); } catch(e) { console.error("renderDelivery error:", e); }
+    try { renderWarehouse(); } catch(e) {}
+    try { renderFavorites(); } catch(e) { console.error("renderFavorites error:", e); }
+    try { renderDashboard(); } catch(e) { console.error("renderDashboard error:", e); }
+    try { updateBadges(); } catch(e) { console.error("updateBadges error:", e); }
+    try { if (typeof checkAutoDailySummary === 'function') checkAutoDailySummary(); } catch(e) {}
+  }, err => console.warn('orders snapshot warn:', err));
+}
+
 function startRealtimeListeners() {
   if (realtimeListenersStarted) return;
   realtimeListenersStarted = true;
@@ -364,33 +611,20 @@ function startRealtimeListeners() {
     try { localStorage.setItem('teegu_cached_clients', JSON.stringify(state.clients)); } catch(e) {}
     try { populateClientSelect(); } catch(e) { console.error("populateClientSelect error:", e); }
     try { renderClientsList(); } catch(e) { console.error("renderClientsList error:", e); }
+    try { renderDebts(); } catch(e) { console.error("renderDebts error:", e); }
     try { renderDashboard(); } catch(e) { console.error("renderDashboard error:", e); }
   });
 
-  db.collection('orders').onSnapshot(snap => {
-    isOrdersLoaded = true;
-    state.orders = snap.docs.map(d => {
-      const data = d.data();
-      if (!data.id) data.id = d.id;
-      return data;
-    }).sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
-    try { localStorage.setItem('teegu_cached_orders', JSON.stringify(state.orders)); } catch(e) {}
-    try { renderOrdersList(); } catch(e) { console.error("renderOrdersList error:", e); }
-    try { renderClientsList(); } catch(e) { console.error("renderClientsList error:", e); }
-    try { renderStats(); } catch(e) { console.error("renderStats error:", e); }
-    try { renderDebts(); } catch(e) { console.error("renderDebts error:", e); }
-    try { renderDelivery(); } catch(e) { console.error("renderDelivery error:", e); }
-    try { renderWarehouse(); } catch(e) {}
-    try { renderFavorites(); } catch(e) { console.error("renderFavorites error:", e); }
-    try { renderDashboard(); } catch(e) { console.error("renderDashboard error:", e); }
-    try { updateBadges(); } catch(e) { console.error("updateBadges error:", e); }
-    try { if (typeof checkAutoDailySummary === 'function') checkAutoDailySummary(); } catch(e) {}
-  });
+  attachOrdersListener();
 
   db.collection('settings').doc('main').onSnapshot(snap => {
     if (snap.exists) {
       state.settings = snap.data();
       loadSettings();
+      if (currentUserEmail && currentUserEmail !== 'PIN') {
+        currentUserRole = resolveUserRole(currentUserEmail);
+      }
+      applyRoleRestrictions();
       try {
         if (state.settings.uiConfig && typeof syncUiConfigFromRemote === 'function') {
           syncUiConfigFromRemote(state.settings.uiConfig);
@@ -579,6 +813,10 @@ function deleteTemplate(id){
 function openTemplatesModal(){renderTemplates();openModal('templatesModal');}
 // NAV
 function showPage(id){
+  if (currentUserRole === 'operator' && (id === 'settings' || id === 'ai')) {
+    showToast(lang === 'uz' ? '⛔ Bu sahifa faqat Admin uchun' : '⛔ Только для администратора', 'error');
+    return;
+  }
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
   const pageEl = document.getElementById('page-'+id);
@@ -1069,6 +1307,7 @@ async function resendOrderById(id){
   try{if(await sendToTelegram(o)){db.collection('orders').doc(String(o.id)).update({sent:true});showToast('✅ TG','success');renderOrdersList();}else showToast('❌','error');}catch(e){showToast('❌','error');}
 }
 function deleteOrder(id){
+  if (!requireAdminRole()) return;
   if(!confirm(lang==='uz'?'O\'chirishni tasdiqlaysizmi?':'Удалить заказ?'))return;
   const o = state.orders.find(x => x.id == id);
   if (o && o.status !== 'cancelled' && !o.stockRestored && Array.isArray(o.items) && o.items.length) {
@@ -1316,37 +1555,267 @@ function printInvoice(id){
 }
 
 // DEBTS
-function renderDebts(){
-  const debtOrders=(state.orders || []).filter(isDebtOrder);
-  const byClient={};
-  debtOrders.forEach(o=>{
+let debtAgingFilter = 'all';
+
+function setDebtAgingFilter(bucket) {
+  debtAgingFilter = bucket || 'all';
+  renderDebts();
+}
+
+function getClientTelegramId(client) {
+  if (!client) return '';
+  return String(client.tgId || client.chatId || client.telegramId || '').trim();
+}
+
+function getDebtSummaryByClient() {
+  const debtOrders = (state.orders || []).filter(isDebtOrder);
+  const byClient = {};
+  const nowMs = Date.now();
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  debtOrders.forEach(o => {
     const cKey = String(o.clientId || '');
-    if(!byClient[cKey])byClient[cKey]={name:o.client || 'Mijoz',total:0,paid:0,orders:[]};
-    byClient[cKey].total+=(Number(o.total)||0);
-    byClient[cKey].paid+=(Number(o.partialPaid)||0);
+    if (!byClient[cKey]) {
+      byClient[cKey] = { name: o.client || 'Mijoz', total: 0, paid: 0, orders: [], oldestMs: Infinity };
+    }
+    byClient[cKey].total += (Number(o.total) || 0);
+    byClient[cKey].paid += (Number(o.partialPaid) || 0);
     byClient[cKey].orders.push(o);
+    const ms = new Date(o.date || 0).getTime();
+    if (!isNaN(ms) && ms > 0 && ms < byClient[cKey].oldestMs) {
+      byClient[cKey].oldestMs = ms;
+    }
   });
-  const totalDebt=Object.values(byClient).reduce((s,c)=>s+(c.total-c.paid),0);
+
+  Object.entries(byClient).forEach(([cid, data]) => {
+    const remaining = Math.max(0, data.total - data.paid);
+    const ageDays = data.oldestMs === Infinity ? 0 : Math.max(0, Math.floor((nowMs - data.oldestMs) / 86400000));
+    const client = (state.clients || []).find(c => String(c.id) === String(cid)) || null;
+    const promiseDate = client?.promiseDate || '';
+    const lastDebtReminderAt = client?.lastDebtReminderAt || '';
+    let bucket = '0-7';
+    if (ageDays > 30) bucket = '30+';
+    else if (ageDays >= 15) bucket = '15-30';
+    else if (ageDays >= 8) bucket = '8-14';
+    const isOverdue = Boolean((promiseDate && promiseDate < todayIso) || (!promiseDate && ageDays >= 8));
+
+    data.remaining = remaining;
+    data.ageDays = ageDays;
+    data.bucket = bucket;
+    data.isOverdue = isOverdue;
+    data.clientObj = client;
+    data.promiseDate = promiseDate;
+    data.lastDebtReminderAt = lastDebtReminderAt;
+    data.tgId = getClientTelegramId(client);
+  });
+
+  return byClient;
+}
+
+function renderDebts(){
+  const byClient = getDebtSummaryByClient();
+  const entries = Object.entries(byClient);
+  const totalDebt = entries.reduce((s, [, c]) => s + c.remaining, 0);
   const totalDebtEl = document.getElementById('totalDebtAmount');
-  if (totalDebtEl) totalDebtEl.textContent=fmt(totalDebt)+' so\'m';
+  if (totalDebtEl) totalDebtEl.textContent = fmt(totalDebt) + ' so\'m';
   const debtsCountEl = document.getElementById('debtsCount');
-  if (debtsCountEl) debtsCountEl.textContent=Object.keys(byClient).length||'';
-  const list=document.getElementById('debtsList');
+  if (debtsCountEl) debtsCountEl.textContent = entries.length || '';
+
+  // Compute aging bucket counts & totals
+  const stats = {
+    all: { count: 0, total: 0 },
+    '0-7': { count: 0, total: 0 },
+    '8-14': { count: 0, total: 0 },
+    '15-30': { count: 0, total: 0 },
+    '30+': { count: 0, total: 0 },
+    overdue: { count: 0, total: 0 }
+  };
+  entries.forEach(([, d]) => {
+    stats.all.count++; stats.all.total += d.remaining;
+    if (stats[d.bucket]) { stats[d.bucket].count++; stats[d.bucket].total += d.remaining; }
+    if (d.isOverdue) { stats.overdue.count++; stats.overdue.total += d.remaining; }
+  });
+
+  const chipsWrap = document.getElementById('debtAgingChips');
+  if (chipsWrap) {
+    const chipDefs = [
+      { key: 'all', label: lang === 'uz' ? 'Barchasi' : 'Все' },
+      { key: '0-7', label: '0-7 kun' },
+      { key: '8-14', label: '8-14 kun' },
+      { key: '15-30', label: '15-30 kun' },
+      { key: '30+', label: '30+ kun' },
+      { key: 'overdue', label: lang === 'uz' ? "Muddati o'tgan" : 'Просрочено' }
+    ];
+    chipsWrap.innerHTML = chipDefs.map(ch => {
+      const st = stats[ch.key];
+      const active = debtAgingFilter === ch.key ? 'selected' : '';
+      return `<button class="pill ${active}" data-bucket="${ch.key}" onclick="setDebtAgingFilter('${ch.key}')">${ch.label} (${st.count})${st.total > 0 ? ' · ' + fmt(st.total) : ''}</button>`;
+    }).join('');
+  }
+
+  const list = document.getElementById('debtsList');
   if (!list) return;
-  if(!Object.keys(byClient).length){list.innerHTML=`<div class="empty"><div class="empty-icon">✅</div><div class="empty-text">${T[lang]?.noDebts || 'Qarzlar yo\'q'}</div></div>`;return;}
-  list.innerHTML=Object.entries(byClient).map(([cid,data])=>{
-    const remaining=data.total-data.paid;
+  const filtered = entries.filter(([, d]) => {
+    if (debtAgingFilter === 'all') return true;
+    if (debtAgingFilter === 'overdue') return d.isOverdue;
+    return d.bucket === debtAgingFilter;
+  }).sort((a, b) => b[1].ageDays - a[1].ageDays || b[1].remaining - a[1].remaining);
+
+  if (!filtered.length) {
+    list.innerHTML = `<div class="empty"><div class="empty-icon">✅</div><div class="empty-text">${T[lang]?.noDebts || 'Qarzlar yo\'q'}</div></div>`;
+    return;
+  }
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  list.innerHTML = filtered.map(([cid, data]) => {
+    const remaining = data.remaining;
     const safeCid = String(cid).replace(/[^a-zA-Z0-9_-]/g, '');
-    return`<div class="debt-item">
-      <div class="debt-client">${escapeHTML(data.name)}</div>
+    const ageColor = data.ageDays >= 15 ? 'var(--danger)' : (data.ageDays >= 8 ? 'var(--orange)' : 'var(--green)');
+    const ageBg = data.ageDays >= 15 ? 'rgba(247,90,90,0.14)' : (data.ageDays >= 8 ? 'rgba(247,168,74,0.14)' : 'rgba(86,212,160,0.14)');
+    const remindedToday = Boolean(data.lastDebtReminderAt && data.lastDebtReminderAt.startsWith(todayIso));
+    const promiseExpired = Boolean(data.promiseDate && data.promiseDate < todayIso);
+    const promiseText = data.promiseDate
+      ? `📅 ${data.promiseDate}${promiseExpired ? ' ⚠️' : ''}`
+      : `📅 ${lang === 'uz' ? "Va'da sanasi" : 'Дата оплаты'}`;
+    const reminderBtnLabel = remindedToday
+      ? `📩 ${lang === 'uz' ? 'Yuborilgan' : 'Отправлено'}`
+      : `📩 ${lang === 'uz' ? 'Eslatma' : 'Напомнить'}`;
+
+    return `<div class="debt-item">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="debt-client">${escapeHTML(data.name)}</div>
+        <span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:10px;background:${ageBg};color:${ageColor};">🕒 ${data.ageDays} kun</span>
+      </div>
       <div class="debt-amount">${fmt(remaining)} so'm</div>
-      ${data.paid>0?`<div style="font-size:12px;color:var(--green)">✅ ${lang==='uz'?'To\'langan':'Оплачено'}: ${fmt(data.paid)} so'm</div>`:''}
-      <div class="debt-meta">${lang==='uz'?'Buyurtmalar':'Заказов'}: ${data.orders.length}</div>
-      <div class="debt-orders">${data.orders.map(o=>{const d=new Date(o.date);const ds=isNaN(d.getTime())?'—':d.toLocaleDateString('ru-RU');return`• ${ds} — ${fmt(Number(o.total)||0)} so'm${o.partialPaid?` (${lang==='uz'?'qoldi':'осталось'}: ${fmt((Number(o.total)||0)-(Number(o.partialPaid)||0))})`:''}`}).join('<br>')}</div>
-      <button class="debt-paid-btn" onclick="markDebtPaid('${safeCid}')">✅ ${lang==='uz'?"To'ladi":'Оплатил'}</button>
-      <button class="debt-partial-btn" onclick="openPartialPay('${safeCid}',${remaining})">💰 ${lang==='uz'?'Qisman to\'lov':'Частично'}</button>
+      ${data.paid > 0 ? `<div style="font-size:12px;color:var(--green)">✅ ${lang === 'uz' ? 'To\'langan' : 'Оплачено'}: ${fmt(data.paid)} so'm</div>` : ''}
+      <div class="debt-meta">${lang === 'uz' ? 'Buyurtmalar' : 'Заказов'}: ${data.orders.length}${data.promiseDate ? ` · ${promiseText}` : ''}</div>
+      <div class="debt-orders">${data.orders.map(o => { const d = new Date(o.date); const ds = isNaN(d.getTime()) ? '—' : d.toLocaleDateString('ru-RU'); return `• ${ds} — ${fmt(Number(o.total) || 0)} so'm${o.partialPaid ? ` (${lang === 'uz' ? 'qoldi' : 'осталось'}: ${fmt((Number(o.total) || 0) - (Number(o.partialPaid) || 0))})` : ''}`; }).join('<br>')}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+        <button class="debt-paid-btn" onclick="markDebtPaid('${safeCid}')">✅ ${lang === 'uz' ? "To'ladi" : 'Оплатил'}</button>
+        <button class="debt-partial-btn" onclick="openPartialPay('${safeCid}',${remaining})">💰 ${lang === 'uz' ? 'Qisman to\'lov' : 'Частично'}</button>
+        <button class="btn btn-outline btn-sm" onclick="setDebtPromiseDate('${safeCid}')">${promiseText}</button>
+        <button class="btn btn-outline btn-sm" onclick="sendDebtReminder('${safeCid}')" ${!data.tgId ? 'disabled title="Telegram ID yo\'q"' : ''}>${reminderBtnLabel}</button>
+      </div>
     </div>`;
   }).join('');
+}
+
+async function setDebtPromiseDate(clientId) {
+  const client = (state.clients || []).find(c => String(c.id) === String(clientId));
+  if (!client) {
+    showToast(lang === 'uz' ? 'Mijoz topilmadi' : 'Клиент не найден', 'error');
+    return;
+  }
+  const defaultDate = client.promiseDate || new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  const input = prompt(
+    lang === 'uz' ? "To'lov va'da sanasi (YYYY-MM-DD, tozalash uchun bo'sh qoldiring):" : 'Обещанная дата оплаты (YYYY-MM-DD):',
+    defaultDate
+  );
+  if (input === null) return;
+  const trimmed = input.trim();
+  if (trimmed && !/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    showToast(lang === 'uz' ? "Noto'g'ri sana formati (YYYY-MM-DD)" : 'Неверный формат даты (YYYY-MM-DD)', 'error');
+    return;
+  }
+  client.promiseDate = trimmed || '';
+  try {
+    await db.collection('clients').doc(String(clientId)).set({ promiseDate: trimmed || null }, { merge: true });
+    showToast(trimmed ? `📅 ${trimmed} saqlandi` : '📅 Va\'da sanasi tozalandi', 'success');
+    renderDebts();
+  } catch (e) {
+    showToast(lang === 'uz' ? 'Saqlashda xatolik' : 'Ошибка сохранения', 'error');
+  }
+}
+
+async function sendTelegramDebtMessage(chatId, clientName, remaining, ageDays) {
+  const { tgToken } = getTelegramConfig();
+  if (!tgToken) throw new Error('Telegram Bot Token sozlanmagan');
+  const text = `🥗 <b>TeeGu.PRO — Qarz eslatmasi</b>\n\nAssalomu alaykum, <b>${escapeHTML(clientName)}</b>!\nSizning joriy qarzdorligingiz: <b>${fmt(remaining)} so'm</b> (${ageDays} kun).\nIltimos, imkon qadar tezroq to'lovni amalga oshirishingizni so'raymiz. Rahmat! 🙏`;
+  const res = await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: String(chatId), text, parse_mode: 'HTML' })
+  });
+  const data = await res.json();
+  return Boolean(data && data.ok);
+}
+
+async function sendDebtReminder(clientId) {
+  const byClient = getDebtSummaryByClient();
+  const data = byClient[String(clientId)];
+  if (!data) {
+    showToast(lang === 'uz' ? 'Qarz topilmadi' : 'Долг не найден', 'error');
+    return;
+  }
+  if (!data.tgId) {
+    showToast(lang === 'uz' ? 'Mijozda Telegram ID kiritilmagan' : 'У клиента не указан Telegram ID', 'error');
+    return;
+  }
+  try {
+    const ok = await sendTelegramDebtMessage(data.tgId, data.name, data.remaining, data.ageDays);
+    if (!ok) {
+      showToast(lang === 'uz' ? 'Telegramga yuborishda xatolik' : 'Ошибка отправки в Telegram', 'error');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    if (data.clientObj) data.clientObj.lastDebtReminderAt = nowIso;
+    await db.collection('clients').doc(String(clientId)).set({ lastDebtReminderAt: nowIso }, { merge: true });
+    showToast(`📩 ${data.name} ga eslatma yuborildi`, 'success');
+    renderDebts();
+  } catch (e) {
+    showToast(e?.message || 'Telegram xatoligi', 'error');
+  }
+}
+
+async function sendOverdueDebtReminders() {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const byClient = getDebtSummaryByClient();
+  const targets = Object.entries(byClient).filter(([, d]) =>
+    d.ageDays >= 8 &&
+    Boolean(d.tgId) &&
+    !(d.lastDebtReminderAt && d.lastDebtReminderAt.startsWith(todayIso))
+  );
+
+  if (!targets.length) {
+    showToast(lang === 'uz' ? "Bugun eslatma yuboriladigan 8+ kunlik qarzdor topilmadi" : 'Нет должников (8+ дней) для отправки', 'info');
+    return;
+  }
+  if (!confirm(lang === 'uz'
+    ? `${targets.length} ta 8+ kunlik qarzdorga Telegram eslatma yuborilsinmi?`
+    : `Отправить Telegram-напоминание ${targets.length} должникам (8+ дней)?`)) {
+    return;
+  }
+
+  const btn = document.getElementById('btnBulkDebtReminder');
+  if (btn) { btn.disabled = true; btn.textContent = '📤 Yuborilmoqda...'; }
+
+  let sent = 0;
+  let failed = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const [cid, data] of targets) {
+    try {
+      const ok = await sendTelegramDebtMessage(data.tgId, data.name, data.remaining, data.ageDays);
+      if (ok) {
+        sent++;
+        if (data.clientObj) data.clientObj.lastDebtReminderAt = nowIso;
+        await db.collection('clients').doc(String(cid)).set({ lastDebtReminderAt: nowIso }, { merge: true }).catch(() => {});
+      } else {
+        failed++;
+      }
+    } catch (e) {
+      failed++;
+    }
+    await new Promise(r => setTimeout(r, 60));
+  }
+
+  if (btn) { btn.disabled = false; btn.textContent = "📩 Muddati o'tganlarga eslatma"; }
+  renderDebts();
+  if (sent > 0) {
+    showToast(`✅ ${sent} ta qarzdorga eslatma yuborildi${failed ? ` (${failed} ta xato)` : ''}`, 'success');
+  } else {
+    showToast(lang === 'uz' ? 'Eslatmalar yuborilmadi' : 'Не удалось отправить', 'error');
+  }
 }
 function markDebtPaid(clientId){
   if(!confirm(lang==='uz'?"To'lashni tasdiqlaysizmi?":'Отметить как оплаченный?'))return;
@@ -1593,6 +2062,7 @@ function renderClientsList(filterText=''){
 }
 function filterClients(v){renderClientsList(v);}
 function deleteClient(id){
+  if (!requireAdminRole()) return;
   const c=(state.clients || []).find(x=>String(x.id)===String(id));if(!c)return;
   const orderCount=(state.orders || []).filter(o=>String(o.clientId)===String(id)).length;
   const msg=lang==='uz'
@@ -2181,6 +2651,7 @@ function loadSettings(){
 }
 
 function saveSettings(){
+  if (!requireAdminRole()) return;
   state.settings.tgToken=document.getElementById('tgToken').value.trim();
   state.settings.tgChatId=document.getElementById('tgChatId').value.trim();
   const timeEl = document.getElementById('tgSummaryTime');
@@ -4039,6 +4510,13 @@ function updateBroadcastPreview() {
   previewBox.innerHTML = previewHtml;
 }
 
+function getTelegramConfig() {
+  return {
+    tgToken: (state.settings && state.settings.tgToken) || '8796588071:AAG8Z_R8hP9ESZZ_3LxUakD8PCXj5C5ZP6Y',
+    mainChatId: (state.settings && state.settings.tgChatId) || '483325961'
+  };
+}
+
 async function sendTelegramBroadcast() {
   const title = document.getElementById('broadcastTitle')?.value.trim();
   const body = document.getElementById('broadcastBody')?.value.trim();
@@ -4050,8 +4528,7 @@ async function sendTelegramBroadcast() {
     return;
   }
 
-  const tgToken = (state.settings && state.settings.tgToken) || '8796588071:AAG8Z_R8hP9ESZZ_3LxUakD8PCXj5C5ZP6Y';
-  const mainChatId = (state.settings && state.settings.tgChatId) || '483325961';
+  const { tgToken, mainChatId } = getTelegramConfig();
 
   if (!tgToken) {
     showToast("Telegram Bot Token sozlanmagan", 'error');
