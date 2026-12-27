@@ -459,6 +459,7 @@ let lang=localStorage.getItem('lang')||'ru';
 let theme=localStorage.getItem('theme')||'dark';
 let chartPeriod='week';
 let partialClientId=null;
+let fullPayClientId=null;
 let editingClientId=null;
 let editingOrderId=null;
 let warehouseFilterStatus='all';
@@ -1460,6 +1461,13 @@ function showOrderDetail(id){
   const d=new Date(o.date);
   const orderProfit = calculateOrderProfit(o);
   const orderMarginPct = o.total > 0 ? Math.round((orderProfit / o.total) * 100) : 0;
+  const orderPayEntries = getOrderPaymentEntries(o);
+  const orderPayHtml = orderPayEntries.length
+    ? `<div class="debt-payments-log" style="margin-top:10px;">
+        <div class="debt-payments-title">📅 ${lang==='uz'?"To'lovlar tarixi":'История оплат'}:</div>
+        ${orderPayEntries.map(p => `<div class="debt-payment-row"><span class="debt-payment-date">• ${formatPaymentDate(p.paidDate || p.date)}</span><span style="color:var(--green);font-weight:700;">${fmt(p.amount)} so'm</span></div>`).join('')}
+      </div>`
+    : '';
   document.getElementById('detailContent').innerHTML=`
     <div class="order-summary">
       ${(o.items || []).map(i=>`<div class="summary-row"><span class="summary-name">${i.emoji||'🥗'} ${(lang==='uz'?(i.nameUz||i.name):i.name)||''}</span><span class="summary-qty">${i.qty}${i.unit||'кг'} · ${fmt(i.qty*i.price)} so'm</span></div>`).join('')}
@@ -1476,7 +1484,8 @@ function showOrderDetail(id){
       ${pi[o.payment]||'💳'} <b>${o.payment}</b> · 📅 ${d.toLocaleDateString('ru-RU')} ${d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}
       ${o.phone?`<br>📞 ${o.phone}`:''}${o.note?`<br>📝 ${o.note}`:''}
       ${o.rating ? `<br><div style="display:inline-block; margin-top:8px; padding:4px 10px; background:rgba(255,215,0,0.1); border-radius:12px; border:1px solid rgba(255,215,0,0.3); color:gold; font-size:16px;">${'⭐'.repeat(o.rating)}</div>` : ''}
-    </div>`;
+    </div>
+    ${orderPayHtml}`;
   openModal('orderDetailModal');
 }
 async function resendOrder(){
@@ -1556,6 +1565,143 @@ function printInvoice(id){
 
 // DEBTS
 let debtAgingFilter = 'all';
+
+function formatPaymentDate(dateVal) {
+  if (!dateVal) return '—';
+  const s = String(dateVal).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split('-');
+    return `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}.${y}`;
+  }
+  const dt = new Date(dateVal);
+  if (isNaN(dt.getTime())) return '—';
+  return `${String(dt.getDate()).padStart(2, '0')}.${String(dt.getMonth() + 1).padStart(2, '0')}.${dt.getFullYear()}`;
+}
+
+function resolvePaymentDateInfo(dateStr) {
+  const todayStr = getLocalDateString(0);
+  const trimmed = typeof dateStr === 'string' ? dateStr.trim() : '';
+  if (trimmed && /^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [year, month, day] = trimmed.split('-').map(Number);
+    if (!isNaN(year) && !isNaN(month) && !isNaN(day)) {
+      let localTarget;
+      if (trimmed === todayStr) {
+        const now = new Date();
+        localTarget = new Date(year, month - 1, day, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
+      } else {
+        localTarget = new Date(year, month - 1, day, 12, 0, 0, 0);
+      }
+      if (!isNaN(localTarget.getTime())) {
+        return { iso: localTarget.toISOString(), dateStr: trimmed };
+      }
+    }
+  }
+  return { iso: new Date().toISOString(), dateStr: todayStr };
+}
+
+function getPaymentEntryDateStr(entry, fallbackIso) {
+  if (entry && entry.paidDate && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.paidDate).trim())) {
+    return String(entry.paidDate).trim();
+  }
+  const raw = (entry && entry.date) || fallbackIso;
+  if (!raw) return '';
+  const dt = new Date(raw);
+  if (isNaN(dt.getTime())) return '';
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function getOrderPaymentEntries(order) {
+  if (!order) return [];
+  if (Array.isArray(order.paymentHistory) && order.paymentHistory.length) {
+    return order.paymentHistory
+      .filter(Boolean)
+      .map(h => ({
+        amount: Number(h.amount) || 0,
+        date: h.date || '',
+        paidDate: getPaymentEntryDateStr(h),
+        method: h.method || 'qisman_tolov'
+      }));
+  }
+  if (order.debtPaid && (order.debtPaidAt || order.debtPaidDate)) {
+    const pd = order.debtPaidDate && /^\d{4}-\d{2}-\d{2}$/.test(String(order.debtPaidDate).trim())
+      ? String(order.debtPaidDate).trim()
+      : getPaymentEntryDateStr(null, order.debtPaidAt);
+    return [{
+      amount: Number(order.total) || 0,
+      date: order.debtPaidAt || '',
+      paidDate: pd,
+      method: 'qarz_tolash'
+    }];
+  }
+  return [];
+}
+
+function aggregateDebtPayments(ordersList) {
+  const grouped = {};
+  (ordersList || []).forEach(o => {
+    if (!o || o.status === 'cancelled') return;
+    const entries = getOrderPaymentEntries(o);
+    if (!entries.length) return;
+    const cid = String(o.clientId || '');
+    const clientName = o.client || (state.clients || []).find(c => String(c.id) === cid)?.name || 'Mijoz';
+    entries.forEach(entry => {
+      if ((Number(entry.amount) || 0) <= 0) return;
+      const key = `${cid}|${entry.date || ''}|${entry.paidDate || ''}|${entry.method || ''}`;
+      if (!grouped[key]) {
+        const dt = entry.date ? new Date(entry.date) : (entry.paidDate ? parseLocalDate(entry.paidDate) : null);
+        const sortMs = dt && !isNaN(dt.getTime()) ? dt.getTime() : 0;
+        grouped[key] = {
+          clientId: cid,
+          clientName,
+          amount: 0,
+          date: entry.date || '',
+          paidDate: entry.paidDate || '',
+          method: entry.method || 'qisman_tolov',
+          sortMs
+        };
+      }
+      grouped[key].amount += Number(entry.amount) || 0;
+    });
+  });
+  return Object.values(grouped).sort((a, b) => {
+    if (b.paidDate !== a.paidDate) return (b.paidDate || '').localeCompare(a.paidDate || '');
+    return (b.sortMs || 0) - (a.sortMs || 0);
+  });
+}
+
+function setPartialPayDateQuick(dayType) {
+  const dateInput = document.getElementById('partialPayDate');
+  if (!dateInput) return;
+  dateInput.value = dayType === 'yesterday' ? getLocalDateString(-1) : getLocalDateString(0);
+  updatePartialPayDatePills();
+}
+
+function updatePartialPayDatePills() {
+  const dateInput = document.getElementById('partialPayDate');
+  if (!dateInput) return;
+  const val = dateInput.value;
+  const yPill = document.getElementById('partialPayDatePill-yesterday');
+  const tPill = document.getElementById('partialPayDatePill-today');
+  if (yPill) yPill.classList.toggle('selected', val === getLocalDateString(-1));
+  if (tPill) tPill.classList.toggle('selected', val === getLocalDateString(0));
+}
+
+function setFullPayDateQuick(dayType) {
+  const dateInput = document.getElementById('fullPayDate');
+  if (!dateInput) return;
+  dateInput.value = dayType === 'yesterday' ? getLocalDateString(-1) : getLocalDateString(0);
+  updateFullPayDatePills();
+}
+
+function updateFullPayDatePills() {
+  const dateInput = document.getElementById('fullPayDate');
+  if (!dateInput) return;
+  const val = dateInput.value;
+  const yPill = document.getElementById('fullPayDatePill-yesterday');
+  const tPill = document.getElementById('fullPayDatePill-today');
+  if (yPill) yPill.classList.toggle('selected', val === getLocalDateString(-1));
+  if (tPill) tPill.classList.toggle('selected', val === getLocalDateString(0));
+}
 
 function setDebtAgingFilter(bucket) {
   debtAgingFilter = bucket || 'all';
@@ -1663,6 +1809,7 @@ function renderDebts(){
 
   if (!filtered.length) {
     list.innerHTML = `<div class="empty"><div class="empty-icon">✅</div><div class="empty-text">${T[lang]?.noDebts || 'Qarzlar yo\'q'}</div></div>`;
+    renderDebtPaymentHistory();
     return;
   }
 
@@ -1680,6 +1827,13 @@ function renderDebts(){
     const reminderBtnLabel = remindedToday
       ? `📩 ${lang === 'uz' ? 'Yuborilgan' : 'Отправлено'}`
       : `📩 ${lang === 'uz' ? 'Eslatma' : 'Напомнить'}`;
+    const clientPayments = aggregateDebtPayments(data.orders);
+    const paymentsLogHtml = clientPayments.length
+      ? `<div class="debt-payments-log">
+          <div class="debt-payments-title">📅 ${lang === 'uz' ? "To'lovlar tarixi" : 'История оплат'}:</div>
+          ${clientPayments.map(p => `<div class="debt-payment-row"><span class="debt-payment-date">📅 <b>${formatPaymentDate(p.paidDate || p.date)}</b></span><span style="color:var(--green);font-weight:700;">+${fmt(p.amount)} so'm</span></div>`).join('')}
+        </div>`
+      : '';
 
     return `<div class="debt-item">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1688,16 +1842,55 @@ function renderDebts(){
       </div>
       <div class="debt-amount">${fmt(remaining)} so'm</div>
       ${data.paid > 0 ? `<div style="font-size:12px;color:var(--green)">✅ ${lang === 'uz' ? 'To\'langan' : 'Оплачено'}: ${fmt(data.paid)} so'm</div>` : ''}
+      ${paymentsLogHtml}
       <div class="debt-meta">${lang === 'uz' ? 'Buyurtmalar' : 'Заказов'}: ${data.orders.length}${data.promiseDate ? ` · ${promiseText}` : ''}</div>
       <div class="debt-orders">${data.orders.map(o => { const d = new Date(o.date); const ds = isNaN(d.getTime()) ? '—' : d.toLocaleDateString('ru-RU'); return `• ${ds} — ${fmt(Number(o.total) || 0)} so'm${o.partialPaid ? ` (${lang === 'uz' ? 'qoldi' : 'осталось'}: ${fmt((Number(o.total) || 0) - (Number(o.partialPaid) || 0))})` : ''}`; }).join('<br>')}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
-        <button class="debt-paid-btn" onclick="markDebtPaid('${safeCid}')">✅ ${lang === 'uz' ? "To'ladi" : 'Оплатил'}</button>
+        <button class="debt-paid-btn" onclick="openFullDebtPay('${safeCid}',${remaining})">✅ ${lang === 'uz' ? "To'ladi" : 'Оплатил'}</button>
         <button class="debt-partial-btn" onclick="openPartialPay('${safeCid}',${remaining})">💰 ${lang === 'uz' ? 'Qisman to\'lov' : 'Частично'}</button>
         <button class="btn btn-outline btn-sm" onclick="setDebtPromiseDate('${safeCid}')">${promiseText}</button>
         <button class="btn btn-outline btn-sm" onclick="sendDebtReminder('${safeCid}')" ${!data.tgId ? 'disabled title="Telegram ID yo\'q"' : ''}>${reminderBtnLabel}</button>
       </div>
     </div>`;
   }).join('');
+  renderDebtPaymentHistory();
+}
+
+function renderDebtPaymentHistory() {
+  const section = document.getElementById('debtPaymentHistorySection');
+  if (!section) return;
+  const relevantOrders = (state.orders || []).filter(o =>
+    o && o.status !== 'cancelled' && (
+      isConsignmentPayment(o.payment) ||
+      (Array.isArray(o.paymentHistory) && o.paymentHistory.length > 0)
+    )
+  );
+  const payments = aggregateDebtPayments(relevantOrders).slice(0, 30);
+  if (!payments.length) {
+    section.innerHTML = '';
+    return;
+  }
+  const titleText = lang === 'uz' ? "Qarz to'lovlari tarixi" : 'История оплат долгов';
+  section.innerHTML = `<div class="debt-history-card">
+    <div class="card-title" style="margin-bottom:8px;">📅 ${titleText}</div>
+    ${payments.map(p => {
+      const isFull = p.method === 'qarz_tolash';
+      const badgeLabel = isFull
+        ? (lang === 'uz' ? "To'liq to'lov" : 'Полная оплата')
+        : (lang === 'uz' ? "Qisman to'lov" : 'Частичная оплата');
+      const badgeClass = isFull ? 'green' : 'orange';
+      return `<div class="debt-history-item">
+        <div>
+          <div style="font-weight:700;color:var(--text);">${escapeHTML(p.clientName)}</div>
+          <div style="margin-top:3px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--text2);">
+            <span>📅 <b>${formatPaymentDate(p.paidDate || p.date)}</b></span>
+            <span class="tag ${badgeClass}">${badgeLabel}</span>
+          </div>
+        </div>
+        <div style="font-weight:800;color:var(--green);white-space:nowrap;">+${fmt(p.amount)} so'm</div>
+      </div>`;
+    }).join('')}
+  </div>`;
 }
 
 async function setDebtPromiseDate(clientId) {
@@ -1817,39 +2010,63 @@ async function sendOverdueDebtReminders() {
     showToast(lang === 'uz' ? 'Eslatmalar yuborilmadi' : 'Не удалось отправить', 'error');
   }
 }
-function markDebtPaid(clientId){
-  if(!confirm(lang==='uz'?"To'lashni tasdiqlaysizmi?":'Отметить как оплаченный?'))return;
-  const nowIso = new Date().toISOString();
+function openFullDebtPay(clientId, remaining, name) {
+  fullPayClientId = clientId;
+  const resolvedName = name || (state.clients || []).find(c => String(c.id) === String(clientId))?.name || (state.orders || []).find(o => String(o.clientId) === String(clientId))?.client || 'Mijoz';
+  const infoEl = document.getElementById('fullPayClientInfo');
+  if (infoEl) infoEl.textContent = `${resolvedName} — ${lang === 'uz' ? 'Qarz' : 'Долг'}: ${fmt(remaining)} so'm`;
+  const dateEl = document.getElementById('fullPayDate');
+  if (dateEl) dateEl.value = getLocalDateString(0);
+  updateFullPayDatePills();
+  openModal('fullDebtPayModal');
+}
+function confirmFullDebtPay() {
+  if (!fullPayClientId) return;
+  const payDateVal = document.getElementById('fullPayDate')?.value || '';
+  const targetClientId = fullPayClientId;
+  markDebtPaid(targetClientId, payDateVal, true);
+  closeModal('fullDebtPayModal');
+  fullPayClientId = null;
+}
+function markDebtPaid(clientId, customDateStr, skipConfirm){
+  if(!skipConfirm && !confirm(lang==='uz'?"To'lashni tasdiqlaysizmi?":'Отметить как оплаченный?'))return;
+  const payInfo = resolvePaymentDateInfo(customDateStr);
   const batch = db.batch();
   (state.orders || []).forEach(o=>{
     if(String(o.clientId)===String(clientId) && isDebtOrder(o)){
       const unpaidAmount = Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0));
       o.debtPaid = true;
-      o.debtPaidAt = nowIso;
+      o.debtPaidAt = payInfo.iso;
+      o.debtPaidDate = payInfo.dateStr;
       if (!Array.isArray(o.paymentHistory)) o.paymentHistory = [];
       if (unpaidAmount > 0) {
         o.paymentHistory.push({
           amount: unpaidAmount,
-          date: nowIso,
+          date: payInfo.iso,
+          paidDate: payInfo.dateStr,
           method: 'qarz_tolash'
         });
       }
       batch.update(db.collection('orders').doc(String(o.id)), {
         debtPaid: true,
         debtPaidAt: o.debtPaidAt,
+        debtPaidDate: o.debtPaidDate,
         paymentHistory: o.paymentHistory
       });
     }
   });
   batch.commit().catch(()=>{});
   try { renderDebts(); renderOrdersList(document.getElementById('ordersSearch')?.value || ''); renderDashboard(); renderStats(); updateBadges(); } catch(e) {}
-  showToast('✅ '+(lang==='uz'?"To'landi":'Оплачено'),'success');
+  showToast(`✅ ${lang==='uz'?"To'landi":'Оплачено'} (${formatPaymentDate(payInfo.dateStr)})`,'success');
 }
 function openPartialPay(clientId,remaining,name){
   partialClientId=clientId;
   const resolvedName = name || (state.clients || []).find(c => String(c.id) === String(clientId))?.name || (state.orders || []).find(o => String(o.clientId) === String(clientId))?.client || 'Mijoz';
   document.getElementById('partialClientInfo').textContent=`${resolvedName} — ${lang==='uz'?'Qarz':'Долг'}: ${fmt(remaining)} so'm`;
   document.getElementById('partialAmount').value='';
+  const dateEl = document.getElementById('partialPayDate');
+  if (dateEl) dateEl.value = getLocalDateString(0);
+  updatePartialPayDatePills();
   document.getElementById('partialRemaining').textContent='';
   openModal('partialPayModal');
 }
@@ -1866,7 +2083,8 @@ function applyPartialPayment(){
   const paid=parseFloat(document.getElementById('partialAmount').value)||0;
   if(paid<=0){showToast('⚠️ '+(lang==='uz'?'Summani kiriting':'Введите сумму'),'error');return;}
   let rem=paid;
-  const nowIso = new Date().toISOString();
+  const dateEl = document.getElementById('partialPayDate');
+  const payInfo = resolvePaymentDateInfo(dateEl ? dateEl.value : '');
   // FIFO: Sort unpaid debt orders by date ascending (oldest debt first)
   const debtOrders=(state.orders || []).filter(o=>String(o.clientId)==String(partialClientId) && isDebtOrder(o))
     .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
@@ -1878,12 +2096,14 @@ function applyPartialPayment(){
     const alloc = Math.min(rem, owed);
     o.paymentHistory.push({
       amount: alloc,
-      date: nowIso,
+      date: payInfo.iso,
+      paidDate: payInfo.dateStr,
       method: 'qisman_tolov'
     });
     if(rem>=owed){
       o.debtPaid=true;
-      o.debtPaidAt=nowIso;
+      o.debtPaidAt=payInfo.iso;
+      o.debtPaidDate=payInfo.dateStr;
       o.partialPaid=Number(o.total)||0;
       rem-=owed;
     } else {
@@ -1899,12 +2119,13 @@ function applyPartialPayment(){
       paymentHistory: Array.isArray(o.paymentHistory) ? o.paymentHistory : []
     };
     if (o.debtPaidAt) payload.debtPaidAt = o.debtPaidAt;
+    if (o.debtPaidDate) payload.debtPaidDate = o.debtPaidDate;
     batch.update(db.collection('orders').doc(String(o.id)), payload);
   });
   batch.commit().catch(()=>{});
   closeModal('partialPayModal');
   try { renderDebts(); renderOrdersList(document.getElementById('ordersSearch')?.value || ''); renderDashboard(); renderStats(); updateBadges(); } catch(e) {}
-  showToast('✅ '+fmt(paid)+' so\'m '+( lang==='uz'?'qo\'shildi':'зачислено'),'success');
+  showToast(`✅ ${fmt(paid)} so'm (${formatPaymentDate(payInfo.dateStr)}) ${lang==='uz'?"qo'shildi":'зачислено'}`,'success');
 }
 
 // DELIVERY
@@ -2129,11 +2350,16 @@ function showClientHistory(clientId){
     :orders.map(o=>{
       const d=new Date(o.date);const ds=isNaN(d.getTime())?'—':(d.toLocaleDateString('ru-RU')+' '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}));
       const pi={'наличные':'💵','клик':'📱','консигнация':'📝','Naqd':'💵','Karta':'💳','Qarz':'📝','карта':'💳'};
+      const payEntries = getOrderPaymentEntries(o);
+      const payHtml = payEntries.length
+        ? `<div style="font-size:11px;color:var(--green);margin-top:3px;">💵 ${lang==='uz'?"To'lov":'Оплата'}: ${payEntries.map(p => `${formatPaymentDate(p.paidDate || p.date)} (${fmt(p.amount)} so'm)`).join(', ')}</div>`
+        : '';
       return`<div class="history-order">
         <div class="history-date">${ds} · ${pi[o.payment]||'💵'} ${escapeHTML(o.payment||'Naqd')}${o.status==='cancelled'?' · ❌':''}</div>
         <div class="history-items">${(o.items || []).map(i=>`${i.emoji||'🥗'} ${escapeHTML((lang==='uz'?(i.nameUz||i.name):i.name)||'')}: ${i.qty}${escapeHTML(i.unit||'кг')}`).join(' · ')}</div>
         ${o.note?`<div style="font-size:11px;color:var(--text3);margin-top:3px">📝 ${escapeHTML(o.note)}</div>`:''}
         <div class="history-total">${fmt(Number(o.total)||0)} so'm ${isDebtOrder(o)?`<span class="tag orange">${lang==='uz'?'Qarz':'Долг'}</span>`:''}</div>
+        ${payHtml}
       </div>`;
     }).join('');
   openModal('clientHistoryModal');

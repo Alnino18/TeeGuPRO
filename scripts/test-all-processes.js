@@ -1989,6 +1989,57 @@ try {
     reportCode.includes('Bugun konsignatsiyaga berildi'),
     'send-daily-report.js defines all 4 standardized Cash-Basis consignment reporting lines'
   );
+
+  // 15E. Explicit payment date ("chislo") recording & display for partial and full debt payments
+  runAdmin(`
+    state.orders.push({
+      id: 'ord_date_test_1',
+      clientId: 'cl_date_test',
+      client: 'Sana Test Kafe',
+      date: '2026-12-10T10:00:00Z',
+      total: 100000,
+      partialPaid: 0,
+      debtPaid: false,
+      payment: 'консигнация',
+      status: 'delivering'
+    });
+    partialClientId = 'cl_date_test';
+    document.getElementById('partialAmount').value = '30000';
+    document.getElementById('partialPayDate').value = '2026-12-20';
+    applyPartialPayment();
+    renderDebts();
+    globalThis.__dateTestPartialOrd = state.orders.find(o => o.id === 'ord_date_test_1');
+    document.getElementById('partialPayDate').value = '';
+  `);
+  const dtPartialOrd = adminEnv.__dateTestPartialOrd;
+  const debtsListHtmlAfterPartial = adminEnv.dom['debtsList']?.innerHTML || '';
+  const historyHtmlAfterPartial = adminEnv.dom['debtPaymentHistorySection']?.innerHTML || '';
+  assert(
+    dtPartialOrd &&
+    Array.isArray(dtPartialOrd.paymentHistory) &&
+    dtPartialOrd.paymentHistory.some(h => h.amount === 30000 && h.paidDate === '2026-12-20' && !isNaN(new Date(h.date).getTime())) &&
+    debtsListHtmlAfterPartial.includes('20.12.2026') &&
+    historyHtmlAfterPartial.includes('20.12.2026'),
+    'applyPartialPayment records custom paidDate (2026-12-20) and displays 20.12.2026 in debtor card & payment history'
+  );
+
+  runAdmin(`
+    openFullDebtPay('cl_date_test', 70000, 'Sana Test Kafe');
+    document.getElementById('fullPayDate').value = '2026-12-22';
+    confirmFullDebtPay();
+    globalThis.__dateTestFullOrd = state.orders.find(o => o.id === 'ord_date_test_1');
+  `);
+  const dtFullOrd = adminEnv.__dateTestFullOrd;
+  const historyHtmlAfterFull = adminEnv.dom['debtPaymentHistorySection']?.innerHTML || '';
+  assert(
+    dtFullOrd &&
+    dtFullOrd.debtPaid === true &&
+    dtFullOrd.debtPaidDate === '2026-12-22' &&
+    Array.isArray(dtFullOrd.paymentHistory) &&
+    dtFullOrd.paymentHistory.some(h => h.paidDate === '2026-12-22' && h.method === 'qarz_tolash') &&
+    historyHtmlAfterFull.includes('22.12.2026'),
+    'confirmFullDebtPay records custom debtPaidDate (2026-12-22) and displays 22.12.2026 in payment history'
+  );
 } catch (e) {
   assert(false, 'Cash-Basis consignment accounting suite 15 failed', e.stack);
 }

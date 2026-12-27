@@ -324,6 +324,7 @@
     <button class="pill" data-bucket="overdue" onclick="setDebtAgingFilter('overdue')">Muddati o'tgan</button>
   </div>
   <div id="debtsList"></div>
+  <div id="debtPaymentHistorySection" style="margin-top:14px;"></div>
 </div>
 
 <!-- PAGE: DELIVERY -->
@@ -797,10 +798,51 @@
       <label class="form-label t" data-ru="Сумма оплаты (so'm)" data-uz="To'lov summasi (so'm)">Сумма оплаты</label>
       <input class="form-input" type="number" id="partialAmount" placeholder="0">
     </div>
+    <div class="form-group">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;">
+        <label class="form-label" style="margin:0;">📅 <span class="t" data-ru="Дата оплаты (число)" data-uz="To'lov sanasi (chislo)">Дата оплаты (число)</span></label>
+        <div style="display:flex;gap:4px;">
+          <button type="button" class="pill" id="partialPayDatePill-yesterday" onclick="setPartialPayDateQuick('yesterday')" style="padding:3px 8px;font-size:11px;">
+            <span class="t" data-ru="Вчера" data-uz="Kecha">Kecha</span>
+          </button>
+          <button type="button" class="pill selected" id="partialPayDatePill-today" onclick="setPartialPayDateQuick('today')" style="padding:3px 8px;font-size:11px;">
+            <span class="t" data-ru="Сегодня" data-uz="Bugun">Bugun</span>
+          </button>
+        </div>
+      </div>
+      <input class="form-input" type="date" id="partialPayDate" onchange="updatePartialPayDatePills()">
+    </div>
     <div id="partialRemaining" style="font-size:13px;color:var(--text2);margin-bottom:12px"></div>
     <div class="row">
       <button class="btn btn-success" onclick="applyPartialPayment()">✅ <span class="t" data-ru="Применить" data-uz="Qo'llash">Применить</span></button>
       <button class="btn btn-outline" onclick="closeModal('partialPayModal')"><span class="t" data-ru="Отмена" data-uz="Bekor">Отмена</span></button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: FULL DEBT PAYMENT -->
+<div class="modal-overlay" id="fullDebtPayModal">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <div class="modal-title">✅ <span class="t" data-ru="Полная оплата долга" data-uz="Qarzni to'liq yopish">Полная оплата долга</span></div>
+    <div class="card-sub" id="fullPayClientInfo" style="margin-bottom:12px;font-size:14px;color:var(--text)"></div>
+    <div class="form-group">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;">
+        <label class="form-label" style="margin:0;">📅 <span class="t" data-ru="Дата оплаты (число)" data-uz="To'lov sanasi (chislo)">Дата оплаты (число)</span></label>
+        <div style="display:flex;gap:4px;">
+          <button type="button" class="pill" id="fullPayDatePill-yesterday" onclick="setFullPayDateQuick('yesterday')" style="padding:3px 8px;font-size:11px;">
+            <span class="t" data-ru="Вчера" data-uz="Kecha">Kecha</span>
+          </button>
+          <button type="button" class="pill selected" id="fullPayDatePill-today" onclick="setFullPayDateQuick('today')" style="padding:3px 8px;font-size:11px;">
+            <span class="t" data-ru="Сегодня" data-uz="Bugun">Bugun</span>
+          </button>
+        </div>
+      </div>
+      <input class="form-input" type="date" id="fullPayDate" onchange="updateFullPayDatePills()">
+    </div>
+    <div class="row">
+      <button class="btn btn-success" onclick="confirmFullDebtPay()">✅ <span class="t" data-ru="Подтвердить" data-uz="Tasdiqlash">Tasdiqlash</span></button>
+      <button class="btn btn-outline" onclick="closeModal('fullDebtPayModal')"><span class="t" data-ru="Отмена" data-uz="Bekor">Отмена</span></button>
     </div>
   </div>
 </div>

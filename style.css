@@ -163,6 +163,14 @@
   .debt-paid-btn:active{transform:scale(.95);}
   .debt-partial-btn{margin-top:8px;margin-left:8px;padding:8px 14px;border-radius:10px;font-size:13px;font-weight:700;background:var(--bg3);border:1.5px solid var(--border);color:var(--text2);cursor:pointer;transition:transform .15s;display:inline-flex;align-items:center;gap:6px;}
   .debt-partial-btn:active{transform:scale(.95);}
+  .debt-payments-log{margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(86,212,160,0.08);border:1px solid rgba(86,212,160,0.22);font-size:12px;color:var(--text2);}
+  .debt-payments-title{font-weight:700;color:var(--green);margin-bottom:4px;font-size:11px;}
+  .debt-payment-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px dashed rgba(255,255,255,0.06);}
+  .debt-payment-row:last-child{border-bottom:none;padding-bottom:0;}
+  .debt-payment-date{font-weight:700;color:var(--text);white-space:nowrap;}
+  .debt-history-card{background:var(--card);border:1px solid var(--border);border-radius:var(--r);padding:14px;}
+  .debt-history-item{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px;}
+  .debt-history-item:last-child{border-bottom:none;padding-bottom:0;}
 
   /* DELIVERY */
   .delivery-item{background:var(--card);border:1px solid var(--border);border-radius:var(--r);padding:13px;margin-bottom:8px;display:flex;align-items:center;gap:12px;transition:all .3s;}
