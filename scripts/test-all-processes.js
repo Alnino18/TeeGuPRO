@@ -2541,10 +2541,219 @@ async function runDeliveryRouteDatePickerTests() {
   }
 }
 
+// =========================================================================
+// 19. TEST AI EXECUTABLE AGENT ACTIONS & ENRICHED CONTEXT
+// =========================================================================
+async function runAiAgentActionsTests() {
+  console.log('\n--- 19. Testing AI Executable Agent Actions & Enriched Context ---');
+  const prevFetch = adminEnv.fetch;
+  const savedSnapshot = runAdmin(`JSON.stringify({
+    orders: state.orders,
+    clients: state.clients,
+    couriers: state.couriers,
+    products: PRODUCTS,
+    aiChatHistory: aiChatHistory,
+    lang: lang,
+    geminiKey: state.settings.geminiApiKey || ''
+  })`);
+  try {
+    runAdmin(`
+      lang = 'uz';
+      PRODUCTS = [
+        { id: 'funchoza', name: 'Фунчоза', nameUz: 'Funchoza', price: 25000, cost: 15000, emoji: '🍜', unit: 'kg', stock: 10, minStock: 5 },
+        { id: 'sabzi', name: 'Морковь', nameUz: 'Sabzi', price: 18000, cost: 10000, emoji: '🥕', unit: 'kg', stock: 2, minStock: 5 }
+      ];
+      state.clients = [
+        { id: 'cl_ai_1', name: 'Alfraganus Cafe', phone: '+998901112233', type: 'cafe', tgId: '123456', promiseDate: '', customPrices: {} }
+      ];
+      state.couriers = [
+        { id: 'cr_ai_1', name: 'Sardor', phone: '+998909998877' }
+      ];
+      const __todayIso = getLocalDateString(0) + 'T10:00:00.000Z';
+      state.orders = [
+        {
+          id: 'ord_ai_debt_1',
+          clientId: 'cl_ai_1',
+          client: 'Alfraganus Cafe',
+          phone: '+998901112233',
+          date: '2026-12-10T10:00:00.000Z',
+          total: 500000,
+          partialPaid: 0,
+          debtPaid: false,
+          payment: 'консигнация',
+          status: 'done',
+          delivered: true,
+          items: [{ id: 'funchoza', name: 'Фунчоза', nameUz: 'Funchoza', qty: 20, price: 25000 }]
+        },
+        {
+          id: 'ord_ai_active_1',
+          clientId: 'cl_ai_1',
+          client: 'Alfraganus Cafe',
+          phone: '+998901112233',
+          date: __todayIso,
+          total: 100000,
+          payment: 'наличные',
+          status: 'new',
+          delivered: false,
+          courier: '',
+          items: [{ id: 'funchoza', name: 'Фунчоза', nameUz: 'Funchoza', qty: 4, price: 25000 }]
+        }
+      ];
+    `);
+
+    // 19A. Enriched buildBusinessContext fields
+    const bCtx = runAdmin(`buildBusinessContext()`);
+    assert(
+      bCtx.bugungiKassa &&
+      typeof bCtx.bugungiKassa.jamiKassaSomda === 'number' &&
+      typeof bCtx.qarzlar.muddatiOtganlarSoni === 'number' &&
+      Array.isArray(bCtx.qarzlar.oxirgiQarzTolovlari) &&
+      Array.isArray(bCtx.faolBuyurtmalar) && bCtx.faolBuyurtmalar.length >= 1 &&
+      Array.isArray(bCtx.kuryerlar) && bCtx.kuryerlar[0].name === 'Sardor' &&
+      Array.isArray(bCtx.mijozlarRoYxati) && bCtx.mijozlarRoYxati[0].hasTelegram === true,
+      'buildBusinessContext includes bugungiKassa, overdue count, recent debt payments, active orders, couriers, and clients list'
+    );
+
+    // 19B. extractAgentActions strips fenced & plain blocks and filters invalid types
+    const fencedAgentSample = 'Tayyor!\n<<<AGENT_ACTIONS>>>\n```json\n{"actions":[{"type":"adjust_stock","productId":"funchoza","delta":15},{"type":"unknown_bad_type"}]}\n```\n<<<END_AGENT_ACTIONS>>>';
+    const ext = runAdmin(`extractAgentActions(${JSON.stringify(fencedAgentSample)})`);
+    assert(
+      ext.cleanText === 'Tayyor!' &&
+      !ext.cleanText.includes('AGENT_ACTIONS') &&
+      ext.agentActions.length === 1 &&
+      ext.agentActions[0].type === 'adjust_stock' &&
+      ext.agentActions[0].delta === 15,
+      'extractAgentActions strips fenced <<<AGENT_ACTIONS>>> block and filters unknown action types'
+    );
+
+    // 19C. cleanTextForSpeech strips AGENT_ACTIONS
+    const sp = runAdmin(`cleanTextForSpeech('Qarz qayd etildi. <<<AGENT_ACTIONS>>>{"actions":[{"type":"export_excel"}]}<<<END_AGENT_ACTIONS>>>')`);
+    assert(sp === 'Qarz qayd etildi.' && !sp.includes('export_excel'), 'cleanTextForSpeech strips <<<AGENT_ACTIONS>>> JSON block');
+
+    // 19D. record_debt_payment partial with custom date (2026-12-24)
+    const payPart = await runAdmin(`executeAgentAction({ type: 'record_debt_payment', clientName: 'Alfraganus', mode: 'partial', amount: 200000, paidDate: '2026-12-24' })`);
+    const partCheck = runAdmin(`({
+      partialPaid: state.orders.find(o => o.id === 'ord_ai_debt_1').partialPaid,
+      paidDate: state.orders.find(o => o.id === 'ord_ai_debt_1').paymentHistory[0]?.paidDate,
+      cash24: getDailyCashBreakdown(state.orders, '2026-12-24').repaidDebtRev,
+      cashToday: getDailyCashBreakdown(state.orders, getLocalDateString(0)).repaidDebtRev
+    })`);
+    assert(
+      payPart.ok === true &&
+      partCheck.partialPaid === 200000 &&
+      partCheck.paidDate === '2026-12-24' &&
+      partCheck.cash24 === 200000 &&
+      partCheck.cashToday === 0,
+      'AI record_debt_payment (partial) saves explicit paidDate 2026-12-24 and credits only that day cash breakdown'
+    );
+
+    // 19E. record_debt_payment full with custom date (2026-12-25)
+    const payFull = await runAdmin(`executeAgentAction({ type: 'record_debt_payment', clientId: 'cl_ai_1', mode: 'full', paidDate: '2026-12-25' })`);
+    const fullCheck = runAdmin(`({
+      debtPaid: state.orders.find(o => o.id === 'ord_ai_debt_1').debtPaid,
+      debtPaidDate: state.orders.find(o => o.id === 'ord_ai_debt_1').debtPaidDate,
+      cash25: getDailyCashBreakdown(state.orders, '2026-12-25').repaidDebtRev
+    })`);
+    assert(
+      payFull.ok === true &&
+      fullCheck.debtPaid === true &&
+      fullCheck.debtPaidDate === '2026-12-25' &&
+      fullCheck.cash25 === 300000,
+      'AI record_debt_payment (full) settles remaining 300k debt with explicit debtPaidDate 2026-12-25'
+    );
+
+    // 19F. set_promise_date, adjust_stock, assign_courier, update_order_status, set_client_price
+    const rPromise = await runAdmin(`executeAgentAction({ type: 'set_promise_date', clientId: 'cl_ai_1', promiseDate: '2026-12-30' })`);
+    const rStock = await runAdmin(`executeAgentAction({ type: 'adjust_stock', productId: 'funchoza', delta: 12, reason: 'AI kirim' })`);
+    const rCourier = await runAdmin(`executeAgentAction({ type: 'assign_courier', orderId: 'ord_ai_active_1', courierName: 'Sardor' })`);
+    const rStatus = await runAdmin(`executeAgentAction({ type: 'update_order_status', orderId: 'ord_ai_active_1', status: 'done' })`);
+    const rPrice = await runAdmin(`executeAgentAction({ type: 'set_client_price', clientId: 'cl_ai_1', productId: 'funchoza', price: 23000 })`);
+    const stateCheck = runAdmin(`({
+      promiseDate: state.clients[0].promiseDate,
+      funchozaStock: PRODUCTS.find(p => p.id === 'funchoza').stock,
+      courier: state.orders.find(o => o.id === 'ord_ai_active_1').courier,
+      status: state.orders.find(o => o.id === 'ord_ai_active_1').status,
+      delivered: state.orders.find(o => o.id === 'ord_ai_active_1').delivered,
+      customPrice: state.clients[0].customPrices.funchoza
+    })`);
+    assert(
+      rPromise.ok && stateCheck.promiseDate === '2026-12-30' &&
+      rStock.ok && stateCheck.funchozaStock === 22 &&
+      rCourier.ok && stateCheck.courier === 'Sardor' &&
+      rStatus.ok && stateCheck.status === 'done' && stateCheck.delivered === true &&
+      rPrice.ok && stateCheck.customPrice === 23000,
+      'AI agent actions execute set_promise_date, adjust_stock, assign_courier, update_order_status, and set_client_price'
+    );
+
+    // 19G. End-to-end sendAiUserMessage renders action card & runAiAgentAction marks done
+    adminEnv.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [{
+          content: {
+            parts: [
+              { text: 'Skladni yangilashga tayyor!\n<<<AGENT_ACTIONS>>>\n{"actions":[{"type":"adjust_stock","productId":"sabzi","delta":8,"reason":"Test AI"}]}<<<END_AGENT_ACTIONS>>>' }
+            ]
+          }
+        }]
+      })
+    });
+    runAdmin(`aiChatHistory = []; state.settings.geminiApiKey = 'TEST_KEY';`);
+    await runAdmin(`sendAiUserMessage('Sabzi skladiga 8 kg qo\\'sh')`);
+    const cardHtml = adminEnv.dom['aiChatBox'].innerHTML || '';
+    const msgText = runAdmin(`aiChatHistory[aiChatHistory.length - 1].text`);
+    assert(
+      msgText === 'Skladni yangilashga tayyor!' &&
+      cardHtml.includes('ai-agent-actions-box') &&
+      cardHtml.includes('Sabzi'),
+      'sendAiUserMessage strips AGENT_ACTIONS and renders interactive ai-agent-actions-box card'
+    );
+    const ranAction = await runAdmin(`runAiAgentAction(aiChatHistory.length - 1, 0)`);
+    const sabziAfter = runAdmin(`PRODUCTS.find(p => p.id === 'sabzi').stock`);
+    const statusAfter = runAdmin(`aiChatHistory[aiChatHistory.length - 1].agentActions[0]._status`);
+    assert(ranAction === true && sabziAfter === 10 && statusAfter === 'done', 'runAiAgentAction executes queued card action and persists done status');
+
+    // 19H. askAiQuick supports all 5 new operational chips
+    const sentPrompts = [];
+    adminEnv.fetch = async (url, opts) => {
+      const b = opts && opts.body ? JSON.parse(opts.body) : {};
+      const last = b.contents && b.contents[b.contents.length - 1];
+      sentPrompts.push(last?.parts?.[0]?.text || '');
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'OK' }] } }] }) };
+    };
+    const newChips = ['production-plan', 'debt-action-plan', 'cash-audit', 'courier-brief', 'agent-capabilities'];
+    for (const chip of newChips) {
+      runAdmin(`isAiSending = false; askAiQuick('${chip}');`);
+      await new Promise(r => setTimeout(r, 20));
+    }
+    assert(
+      sentPrompts.length === 5 && sentPrompts.every(p => p.length > 20 && !newChips.includes(p)),
+      'askAiQuick expands all 5 new operational AI agent chip IDs into real prompts'
+    );
+  } catch (e) {
+    assert(false, 'AI Executable Agent Actions suite 19 failed', e.stack);
+  } finally {
+    adminEnv.fetch = prevFetch;
+    runAdmin(`
+      const __snap = JSON.parse(${JSON.stringify(savedSnapshot)});
+      state.orders = __snap.orders;
+      state.clients = __snap.clients;
+      state.couriers = __snap.couriers;
+      PRODUCTS = __snap.products;
+      aiChatHistory = __snap.aiChatHistory;
+      lang = __snap.lang;
+      state.settings.geminiApiKey = __snap.geminiKey;
+      isAiSending = false;
+    `);
+  }
+}
+
 (async () => {
   await runOrderDatePickerTests();
   await runDeliveryRouteDatePickerTests();
   await runAsyncAiTests();
+  await runAiAgentActionsTests();
   if (typeof runClientCheckoutRegression === 'function') await runClientCheckoutRegression();
   if (typeof globalThis.__runAdminRulesTest === 'function') await globalThis.__runAdminRulesTest();
   if (typeof globalThis.__runClientRulesTest === 'function') await globalThis.__runClientRulesTest();

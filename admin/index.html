@@ -12,7 +12,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="../style.css?v=25">
+<link rel="stylesheet" href="../style.css?v=26">
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
@@ -590,6 +590,20 @@
     </div>
   </div>
 
+  <!-- OPERATIONAL AI AGENT TASKS -->
+  <div style="margin-bottom:6px;">
+    <div style="font-size:11px; font-weight:700; color:#f5b841; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:4px;">
+      🤖 <span class="t" data-ru="Задачи и действия AI-агента" data-uz="AI Agent vazifalari va amallari">AI Agent vazifalari va amallari</span>
+    </div>
+    <div style="display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; scrollbar-width:none;">
+      <button class="ai-chip" onclick="askAiQuick('production-plan')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🍽️ <span class="t" data-ru="План производства" data-uz="Tayyorlov rejasi">Tayyorlov rejasi</span></button>
+      <button class="ai-chip" onclick="askAiQuick('debt-action-plan')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">💸 <span class="t" data-ru="План сбора долгов" data-uz="Qarz undirish rejasi">Qarz undirish rejasi</span></button>
+      <button class="ai-chip" onclick="askAiQuick('cash-audit')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">💰 <span class="t" data-ru="Аудит кассы" data-uz="Kassa auditi">Kassa auditi</span></button>
+      <button class="ai-chip" onclick="askAiQuick('courier-brief')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🛵 <span class="t" data-ru="Курьеры и маршрут" data-uz="Kuryerlar va marshrut">Kuryerlar va marshrut</span></button>
+      <button class="ai-chip" onclick="askAiQuick('agent-capabilities')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🧩 <span class="t" data-ru="Что ты умеешь?" data-uz="Nima qila olasan?">Nima qila olasan?</span></button>
+    </div>
+  </div>
+
   <!-- QUICK UI & BUTTON CONTROL CHIPS -->
   <div style="margin-bottom:8px;">
     <div style="font-size:11px; font-weight:700; color:var(--accent2); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:4px;">
@@ -613,7 +627,7 @@
     <!-- INPUT BAR -->
     <div style="border-top:1px solid var(--border); padding:10px 12px; background:var(--bg2); display:flex; align-items:center; gap:8px;">
       <button id="aiMicBtn" class="icon-btn ai-mic-btn" onclick="toggleVoiceInput()" title="Ovozli kiritish" style="flex-shrink:0;">🎤</button>
-      <input type="text" id="aiInput" class="form-input" placeholder="Savol bering yoki tugmalarni o'zgartiring..." style="padding:9px 12px; font-size:14px;" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendAiUserMessage();}">
+      <input type="text" id="aiInput" class="form-input" placeholder="Savol bering, qarz/sklad/kuryer boshqaring yoki dizaynni o'zgartiring..." style="padding:9px 12px; font-size:14px;" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendAiUserMessage();}">
       <button class="btn btn-primary" id="aiSendBtn" onclick="sendAiUserMessage()" style="width:auto; padding:9px 14px; border-radius:12px; flex-shrink:0; font-weight:700;">➤</button>
     </div>
   </div>
@@ -1266,7 +1280,7 @@
   </div>
 </div>
 
-<script src="app.js?v=22"></script>
+<script src="app.js?v=23"></script>
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

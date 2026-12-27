@@ -2223,21 +2223,24 @@ function updatePartialRemaining(){
   const rem=Math.max(0,total-paid);
   document.getElementById('partialRemaining').textContent=`${lang==='uz'?'Qoladi':'Останется'}: ${fmt(rem)} so'm`;
 }
-function applyPartialPayment(){
-  if(!partialClientId)return;
-  const paid=parseFloat(document.getElementById('partialAmount').value)||0;
-  if(paid<=0){showToast('⚠️ '+(lang==='uz'?'Summani kiriting':'Введите сумму'),'error');return;}
-  let rem=paid;
-  const dateEl = document.getElementById('partialPayDate');
-  const payInfo = resolvePaymentDateInfo(dateEl ? dateEl.value : '');
+function applyPartialPaymentForClient(clientId, amount, customDateStr) {
+  const paid = Number(amount) || 0;
+  const payInfo = resolvePaymentDateInfo(customDateStr);
+  if (!clientId || paid <= 0) {
+    return { ok: false, applied: 0, remaining: 0, payInfo, modifiedCount: 0 };
+  }
+  let rem = paid;
   // FIFO: Sort unpaid debt orders by date ascending (oldest debt first)
-  const debtOrders=(state.orders || []).filter(o=>String(o.clientId)==String(partialClientId) && isDebtOrder(o))
+  const debtOrders = (state.orders || []).filter(o => String(o.clientId) == String(clientId) && isDebtOrder(o))
     .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
+  if (!debtOrders.length) {
+    return { ok: false, applied: 0, remaining: 0, payInfo, modifiedCount: 0 };
+  }
   const modifiedOrders = [];
   let applied = 0;
-  debtOrders.forEach(o=>{
+  debtOrders.forEach(o => {
     if (rem <= 0) return;
-    const owed=Math.max(0, (Number(o.total)||0)-(Number(o.partialPaid)||0));
+    const owed = Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0));
     if (owed <= 0) return;
     if (!Array.isArray(o.paymentHistory)) o.paymentHistory = [];
     const alloc = Math.min(rem, owed);
@@ -2247,15 +2250,15 @@ function applyPartialPayment(){
       paidDate: payInfo.dateStr,
       method: 'qisman_tolov'
     });
-    if(rem>=owed){
-      o.debtPaid=true;
-      o.debtPaidAt=payInfo.iso;
-      o.debtPaidDate=payInfo.dateStr;
-      o.partialPaid=Number(o.total)||0;
-      rem-=owed;
+    if (rem >= owed) {
+      o.debtPaid = true;
+      o.debtPaidAt = payInfo.iso;
+      o.debtPaidDate = payInfo.dateStr;
+      o.partialPaid = Number(o.total) || 0;
+      rem -= owed;
     } else {
-      o.partialPaid=(Number(o.partialPaid)||0)+rem;
-      rem=0;
+      o.partialPaid = (Number(o.partialPaid) || 0) + rem;
+      rem = 0;
     }
     applied += alloc;
     modifiedOrders.push(o);
@@ -2264,18 +2267,30 @@ function applyPartialPayment(){
   modifiedOrders.forEach(o => {
     const payload = {
       debtPaid: !!o.debtPaid,
-      partialPaid: Number(o.partialPaid)||0,
+      partialPaid: Number(o.partialPaid) || 0,
       paymentHistory: Array.isArray(o.paymentHistory) ? o.paymentHistory : []
     };
     if (o.debtPaidAt) payload.debtPaidAt = o.debtPaidAt;
     if (o.debtPaidDate) payload.debtPaidDate = o.debtPaidDate;
     batch.update(db.collection('orders').doc(String(o.id)), payload);
   });
-  batch.commit().catch(()=>{});
+  batch.commit().catch(() => {});
+  const remainingAfter = (state.orders || [])
+    .filter(o => String(o.clientId) == String(clientId) && isDebtOrder(o))
+    .reduce((s, o) => s + Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0)), 0);
+  try { renderDebts(); renderOrdersList(document.getElementById('ordersSearch')?.value || ''); renderDashboard(); renderStats(); updateBadges(); } catch (e) {}
+  return { ok: true, applied, remaining: remainingAfter, payInfo, modifiedCount: modifiedOrders.length };
+}
+function applyPartialPayment(){
+  if(!partialClientId)return;
+  const paid=parseFloat(document.getElementById('partialAmount').value)||0;
+  if(paid<=0){showToast('⚠️ '+(lang==='uz'?'Summani kiriting':'Введите сумму'),'error');return;}
+  const dateEl = document.getElementById('partialPayDate');
+  const res = applyPartialPaymentForClient(partialClientId, paid, dateEl ? dateEl.value : '');
   partialClientId = null;
   closeModal('partialPayModal');
-  try { renderDebts(); renderOrdersList(document.getElementById('ordersSearch')?.value || ''); renderDashboard(); renderStats(); updateBadges(); } catch(e) {}
-  showToast(`✅ ${fmt(applied > 0 ? applied : paid)} so'm (${formatPaymentDate(payInfo.dateStr)}) ${lang==='uz'?"qo'shildi":'зачислено'}`,'success');
+  const shownAmount = res.applied > 0 ? res.applied : paid;
+  showToast(`✅ ${fmt(shownAmount)} so'm (${formatPaymentDate(res.payInfo.dateStr)}) ${lang==='uz'?"qo'shildi":'зачислено'}`,'success');
 }
 
 // DELIVERY
@@ -3813,13 +3828,38 @@ function buildBusinessContext() {
   // 2. Qarzlar (Konsignatsiya)
   const debts = (state.orders || []).filter(isDebtOrder);
   const totalDebt = debts.reduce((s, o) => s + (o.total || 0) - (o.partialPaid || 0), 0);
-  
+  const debtSummary = typeof getDebtSummaryByClient === 'function' ? getDebtSummaryByClient() : {};
+  const overdueDebtorsCount = Object.values(debtSummary).filter(d => d && d.isOverdue).length;
+  const recentDebtPayments = typeof aggregateDebtPayments === 'function'
+    ? aggregateDebtPayments(state.orders || []).slice(0, 10).map(p => ({
+        clientId: p.clientId,
+        clientName: p.clientName,
+        amount: p.amount,
+        paidDate: p.paidDate,
+        method: p.method
+      }))
+    : [];
+
   const clientDebts = {};
   debts.forEach(o => {
     const cid = o.clientId || o.client;
+    const sumKey = String(o.clientId || '');
+    const ds = debtSummary[sumKey] || null;
     const debtAmount = (o.total || 0) - (o.partialPaid || 0);
     if (!clientDebts[cid]) {
-      clientDebts[cid] = { name: o.client, phone: o.phone, totalDebt: 0, count: 0, oldestDate: o.date };
+      clientDebts[cid] = {
+        clientId: o.clientId !== undefined && o.clientId !== null ? o.clientId : '',
+        name: o.client,
+        phone: o.phone,
+        totalDebt: 0,
+        count: 0,
+        oldestDate: o.date,
+        ageDays: ds ? ds.ageDays : 0,
+        bucket: ds ? ds.bucket : '0-7',
+        isOverdue: ds ? Boolean(ds.isOverdue) : false,
+        promiseDate: ds ? (ds.promiseDate || '') : '',
+        hasTelegram: ds ? Boolean(ds.tgId) : false
+      };
     }
     clientDebts[cid].totalDebt += debtAmount;
     clientDebts[cid].count += 1;
@@ -3828,6 +3868,29 @@ function buildBusinessContext() {
     }
   });
   const topDebtors = Object.values(clientDebts).sort((a, b) => b.totalDebt - a.totalDebt).slice(0, 10);
+  const cashBreakdown = typeof getDailyCashBreakdown === 'function'
+    ? getDailyCashBreakdown(state.orders || [], now)
+    : null;
+  const activePendingOrders = activeOrders
+    .filter(o => o.status !== 'done' && !o.delivered)
+    .sort((a, b) => {
+      const aToday = a.date && new Date(a.date).toDateString() === todayStr ? 0 : 1;
+      const bToday = b.date && new Date(b.date).toDateString() === todayStr ? 0 : 1;
+      if (aToday !== bToday) return aToday - bToday;
+      return new Date(b.date || 0) - new Date(a.date || 0);
+    })
+    .slice(0, 15)
+    .map(o => ({
+      id: o.id,
+      client: o.client || '',
+      clientId: o.clientId !== undefined && o.clientId !== null ? o.clientId : '',
+      total: o.total || 0,
+      payment: o.payment || '',
+      status: o.status || 'new',
+      courier: o.courier || '',
+      date: o.date || '',
+      items: (o.items || []).map(i => `${i.nameUz || i.name} ${i.qty}`).join(', ')
+    }));
   
   // 3. Oxirgi 7 kunlik statistika
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -3879,10 +3942,20 @@ function buildBusinessContext() {
       sotilganSalatlarKg: prodTotalsToday,
       mijozlar: todayOrders.slice(0, 15).map(o => ({ client: o.client, total: o.total, payment: o.payment, delivered: !!(o.status === 'done' || o.delivered) }))
     },
+    bugungiKassa: cashBreakdown ? {
+      naqdKlikSomda: cashBreakdown.immediateCashRev,
+      undirilganQarzlarSomda: cashBreakdown.repaidDebtRev,
+      jamiKassaSomda: cashBreakdown.totalRealizedRev,
+      konsignatsiyaBerilganSomda: cashBreakdown.consignmentGivenToday,
+      buyurtmalarSoni: cashBreakdown.todayOrdersCount,
+      yetkazilganlarSoni: cashBreakdown.todayOrdersDelivered
+    } : null,
     qarzlar: {
       umumiyQarzSomda: totalDebt,
       qarzdorlarSoni: Object.keys(clientDebts).length,
-      engKattaQarzdorlar: topDebtors
+      muddatiOtganlarSoni: overdueDebtorsCount,
+      engKattaQarzdorlar: topDebtors,
+      oxirgiQarzTolovlari: recentDebtPayments
     },
     oxirgiHafta: {
       buyurtmalarSoni: weekOrders.length,
@@ -3931,6 +4004,16 @@ function buildBusinessContext() {
       birlik: p.unit || 'kg',
       minChegara: getProductMinStock(p),
       holati: !isProductTracked(p) ? 'KIRITILMAGAN' : (getProductStockStatus(p) === 'empty' ? 'TUGAGAN' : (getProductStockStatus(p) === 'low' ? 'KAM' : 'YETARLI'))
+    })),
+    faolBuyurtmalar: activePendingOrders,
+    kuryerlar: (state.couriers || []).map(c => ({ id: c.id, name: c.name || '', phone: c.phone || '' })),
+    mijozlarRoYxati: (state.clients || []).slice(0, 40).map(c => ({
+      id: c.id,
+      name: c.name || '',
+      phone: c.phone || '',
+      type: c.type || '',
+      promiseDate: c.promiseDate || '',
+      hasTelegram: Boolean(typeof getClientTelegramId === 'function' && getClientTelegramId(c))
     })),
     simulyatorBazasi: typeof buildSimulatorBaseline === 'function' ? buildSimulatorBaseline(30) : null,
     hududVaMarshrutTahlili: typeof buildGeoTerritorySummary === 'function' ? buildGeoTerritorySummary() : null,
@@ -4063,12 +4146,12 @@ function renderAiPage() {
         <div style="font-size:15px;font-weight:700;">👋 ${isUz ? 'Assalomu alaykum!' : 'Здравствуйте!'}</div>
         <div style="margin-top:6px;line-height:1.5;">
           ${isUz 
-            ? 'Men sizning <b>TeeGu.PRO</b> tizimidagi shaxsiy <b>AI Biznes Maslahatchi</b> va <b>Interfeys Dizayner</b>ingizman. Savdolar, sklad qoldig\'i, qarzdorlar va buyurtmalarni tahlil qilaman — hamda ruxsat yoqilgan bo\'lsa ilova tugmalari, ranglari va bo\'limlarini real vaqtda o\'zgartira olaman!'
-            : 'Я ваш персональный <b>AI бизнес-ассистент</b> и <b>дизайнер интерфейса</b> в системе <b>TeeGu.PRO</b>. Анализирую продажи, склад, долги и заказы — а при включенном доступе могу менять кнопки, цвета и вкладки в реальном времени!'
+            ? 'Men sizning <b>TeeGu.PRO</b> tizimidagi shaxsiy <b>AI Biznes Maslahatchi</b>, <b>Operatsion Agent</b> va <b>Interfeys Dizayner</b>ingizman. Savdolar, kassa, sklad qoldig\'i, qarzdorlar va yetkazib berishni tahlil qilaman — hamda <b>1 bosish bilan tasdiqlanadigan</b> amallar orqali qarz to\'lovini (sana bilan) kiritish, va\'da sanasi va maxsus narx belgilash, skladga kirim/chiqim qilish, kuryer biriktirish, buyurtma holatini yangilash, Telegram eslatma va hisobot yuborish, ovozli buyurtma yaratish va ilova interfeysini o\'zgartira olaman!'
+            : 'Я ваш персональный <b>AI бизнес-ассистент</b>, <b>операционный агент</b> и <b>дизайнер интерфейса</b> в системе <b>TeeGu.PRO</b>. Анализирую продажи, кассу, склад, долги и доставку — а также через <b>карточки с подтверждением в 1 клик</b> умею вносить оплату долгов с датой, ставить дату обещания и спеццены, корректировать склад, назначать курьеров, менять статусы заказов, отправлять напоминания/отчеты в Telegram, создавать голосовые заказы и менять интерфейс!'
           }
         </div>
         <div style="margin-top:8px; font-size:12px; color:var(--text2);">
-          ${isUz ? '💡 Yuqoridagi tezkor tugmalardan birini bosing yoki buyruq yozing (masalan: "Tasdiqlash tugmasini kattalashtirib yashil qil"):' : '💡 Нажмите быструю кнопку сверху или напишите команду (например: "Сделай кнопку оформления зеленой и крупной"):'}
+          ${isUz ? '💡 Yuqoridagi tezkor tugmalardan birini bosing yoki vazifa bering (masalan: "Alfraganus 24-chisloda 200 000 qarz to\'ladi", "Skladga 20 kg funchoza kirim qil"):' : '💡 Нажмите быструю кнопку сверху или дайте задачу (например: "Alfraganus оплатил 200 000 долга 24 числа", "Приход 20 кг фунчозы на склад"):'}
         </div>
         <div class="ai-msg-time">${new Date().toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit'})}</div>
       </div>
@@ -4099,6 +4182,9 @@ function renderAiPage() {
       const voiceOrderHtml = (m.role === 'bot' && m.voiceOrder && typeof renderAiVoiceOrderCard === 'function')
         ? renderAiVoiceOrderCard(m.voiceOrder, idx)
         : '';
+      const agentActionsHtml = (m.role === 'bot' && Array.isArray(m.agentActions) && m.agentActions.length && typeof renderAiAgentActionsCard === 'function')
+        ? renderAiAgentActionsCard(m.agentActions, idx)
+        : '';
       const isSpk = typeof aiSpeakingIdx !== 'undefined' && aiSpeakingIdx === idx;
       const speakBtn = m.role === 'bot'
         ? `<button class="ai-speak-btn ${isSpk ? 'speaking' : ''}" onclick="${isSpk ? 'stopAiSpeech()' : `speakAiMessage(${idx})`}">${isSpk ? '⏹ ' + (lang==='uz'?'To\'xtatish':'Стоп') : '🔊 ' + (lang==='uz'?'Tinglash':'Озвучить')}</button>`
@@ -4108,6 +4194,7 @@ function renderAiPage() {
         <div>${m.role === 'bot' ? renderMarkdown(m.text) : escapeHTML(m.text)}</div>
         ${simHtml}
         ${voiceOrderHtml}
+        ${agentActionsHtml}
         ${ruleBadge}
         ${uiBadge}
         <div class="ai-msg-footer">
@@ -4209,8 +4296,8 @@ Hozirgi Interfeys va Tugmalar Holati (JSON):
 ${JSON.stringify(buildUiContext(), null, 2)}`
       : `\n\nESLATMA: Hozir "UI Dostup" o'chirilgan (aiUiAccess: false). Agar foydalanuvchi tugma yoki interfeysni o'zgartirishni so'rasa, yuqoridagi "🎨 UI Dostup" tugmasini yoqishini muloyimlik bilan ayting va <<<UI_ACTIONS>>> blokini qaytarmang.`;
 
-    const systemPrompt = `Siz "TeeGu.PRO" salat va oziq-ovqat yetkazib berish tizimining rasmiy aqlli AI Biznes Maslahatchisi va UI Boshqaruvchisiz.
-Biznes egasiga buyurtmalar, savdo tahlili, sklad (ombor qoldig'i), qarzdorlar, kuryerlar, ertangi kun uchun salat tayyorlash rejasini hisoblashda va (dostup yoqilganda) ilova interfeysini moslashtirishda yordam berasiz.
+    const systemPrompt = `Siz "TeeGu.PRO" salat va oziq-ovqat yetkazib berish tizimining rasmiy aqlli AI Biznes Maslahatchisi, Operatsion Agenti va UI Boshqaruvchisiz.
+Biznes egasiga buyurtmalar, savdo va kassa tahlili, sklad (ombor qoldig'i), qarzdorlar, kuryerlar, ertangi kun uchun salat tayyorlash rejasini hisoblashda, real biznes amallarini bajarishda (tasdiqlash kartasi orqali) va (dostup yoqilganda) ilova interfeysini moslashtirishda yordam berasiz.
 
 Hozirgi real biznes va ombor ma'lumotlari (JSON):
 ${JSON.stringify(businessContext, null, 2)}
@@ -4235,7 +4322,25 @@ QOIDALAR:
 10. OVOZ BILAN TEZKOR BUYURTMA (<<<VOICE_ORDER>>>): Agar foydalanuvchi suhbatda mijozga buyurtma yozib qo'yishni aytsa (masalan: "Alfraganusga 5 kg funchoza, 2 kg sabzi naqdga"), javob oxirida quyidagi tayyor qoralama blokini qaytaring:
 <<<VOICE_ORDER>>>
 {"clientName":"Mijoz nomi","items":[{"id":"funchoza","qty":5}],"payment":"наличные|клик|консигнация","note":""}
-<<<END_VOICE_ORDER>>>${uiContextBlock}`;
+<<<END_VOICE_ORDER>>>
+11. BAJARILADIGAN BIZNES AMALLARI (<<<AGENT_ACTIONS>>>): Foydalanuvchi real operatsion amal bajarishni so'rasa (qarz to'lovini sana bilan yozish, va'da sanasi, Telegram eslatma, sklad kirim/chiqim, buyurtma holati, kuryer biriktirish, maxsus narx, hisobot yuborish, marshrut optimallashtirish, Excel eksport, rassilka) yoki amaliy reja so'rasa (masalan "Qarz undirish rejasi", "Kuryerlar va marshrut", "Kassa auditi"), javob oxirida quyidagi blokni qaytaring. Tizim uni JSON siz chiroyli tasdiqlash kartasi qilib ko'rsatadi — foydalanuvchi 1 tugma bilan bajaradi:
+<<<AGENT_ACTIONS>>>
+{"actions":[...]}
+<<<END_AGENT_ACTIONS>>>
+Qo'llab-quvvatlanadigan action turlari:
+- {"type":"record_debt_payment","clientId":"...","clientName":"Mijoz nomi","mode":"partial|full","amount":200000,"paidDate":"YYYY-MM-DD|bugun|kecha"}
+- {"type":"set_promise_date","clientId":"...","clientName":"Mijoz nomi","promiseDate":"YYYY-MM-DD"} (bo'sh string "" — tozalash)
+- {"type":"send_debt_reminder","target":"overdue"} yoki {"type":"send_debt_reminder","clientId":"...","clientName":"Mijoz nomi"}
+- {"type":"adjust_stock","productId":"funchoza","productName":"Funchoza","delta":20,"reason":"AI kirim"}
+- {"type":"update_order_status","orderId":"...","clientName":"Mijoz nomi","status":"new|preparing|delivering|done|cancelled"}
+- {"type":"assign_courier","orderId":"...","clientName":"Mijoz nomi","courierName":"Kuryer ismi"}
+- {"type":"set_client_price","clientId":"...","clientName":"Mijoz nomi","productId":"funchoza","productName":"Funchoza","price":32000} (price:null — maxsus narxni olib tashlash)
+- {"type":"send_day_summary","date":"YYYY-MM-DD|bugun|kecha"}
+- {"type":"send_warehouse_tg"}
+- {"type":"optimize_route"}
+- {"type":"export_excel"}
+- {"type":"open_broadcast","template":"pricelist|promo|null"}
+(Faqat foydalanuvchi amal yoki amaliy reja so'raganda qaytaring; aniq ID larni JSON kontekstdagi "faolBuyurtmalar", "engKattaQarzdorlar", "omborQoldigi", "kuryerlar", "mijozlarRoYxati" dan oling).${uiContextBlock}`;
 
     const aiResponse = await callGemini(apiKey, systemPrompt, text, prevHistory);
     
@@ -4247,6 +4352,7 @@ QOIDALAR:
     let ruleApplied = [];
     let simScenario = null;
     let voiceOrder = null;
+    let agentActions = [];
     if (typeof extractAndApplyUiActions === 'function') {
       const uiRes = extractAndApplyUiActions(cleanText);
       cleanText = typeof uiRes.cleanText === 'string' ? uiRes.cleanText : cleanText;
@@ -4270,12 +4376,17 @@ QOIDALAR:
       cleanText = typeof vRes.cleanText === 'string' ? vRes.cleanText : cleanText;
       voiceOrder = vRes.voiceOrder || null;
     }
+    if (typeof extractAgentActions === 'function') {
+      const aRes = extractAgentActions(cleanText);
+      cleanText = typeof aRes.cleanText === 'string' ? aRes.cleanText : cleanText;
+      agentActions = aRes.agentActions || [];
+    }
     if (!String(cleanText || '').trim()) {
       cleanText = lang === 'uz' ? '✅ Bajarildi.' : '✅ Выполнено.';
     }
     
     const botTime = new Date().toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit'});
-    aiChatHistory.push({ role: 'bot', text: cleanText, uiApplied, ruleApplied, simScenario, voiceOrder, time: botTime });
+    aiChatHistory.push({ role: 'bot', text: cleanText, uiApplied, ruleApplied, simScenario, voiceOrder, agentActions, time: botTime });
     
     if (aiChatHistory.length > 20) aiChatHistory = aiChatHistory.slice(-20);
     try { localStorage.setItem('aiChatHistory', JSON.stringify(aiChatHistory)); } catch (e) {}
@@ -4329,7 +4440,12 @@ function askAiQuick(type) {
     'ui-custom-btn': isUz ? 'Bosh sahifaga (dashboard) bitta qulay tezkor tugma qo\'sh: "🏭 Skladga kirish" tugmasi, bosilganda Sklad sahifasini ochsin.' : 'Добавь на главную страницу (dashboard) быструю кнопку "🏭 Skladga kirish", которая открывает вкладку Склада.',
     'simulator': isUz ? 'Nima bo\'lar edi agar barcha salatlar narxini 10% oshirsak va 5% mijoz ketsa, yoki Funchoza narxini 2000 so\'m oshirsak? Real raqamlarga qarab 2 ta ssenariyni solishtirib ber va <<<SIM_SCENARIO>>> kartasini chiqar.' : 'Что если поднять цены на все салаты на 10% при оттоке 5% клиентов, или повысить цену Фунчозы на 2000 сум? Сравни сценарии по реальным цифрам и верни карточку <<<SIM_SCENARIO>>>.',
     'rule-demo': isUz ? 'Avtomatik qoida o\'rnat: qarzi 500 000 so\'mdan oshgan mijozlarga nasiyaga (qarzga) buyurtma yopilsin va omborda salat 3 kg dan tushsa ogohlantirish chiqsin.' : 'Установи автоматические правила: блокировать отгрузку в долг клиентам с долгом выше 500 000 сум и предупреждать при остатке на складе ниже 3 кг.',
-    'territory': isUz ? 'Hududlar va marshrut bo\'shliqlarini tahlil qil: qayerdan yangi mijoz topsak yo\'l xarajatimiz tejaladi va qaysi tumanlarga hali kirmaganmiz?' : 'Проанализируй зоны доставки и маршруты: где лучше искать новых клиентов, чтобы снизить расходы на логистику, и какие районы еще не охвачены?'
+    'territory': isUz ? 'Hududlar va marshrut bo\'shliqlarini tahlil qil: qayerdan yangi mijoz topsak yo\'l xarajatimiz tejaladi va qaysi tumanlarga hali kirmaganmiz?' : 'Проанализируй зоны доставки и маршруты: где лучше искать новых клиентов, чтобы снизить расходы на логистику, и какие районы еще не охвачены?',
+    'production-plan': isUz ? 'Oxirgi 7 kunlik sotuvlar va hozirgi "omborQoldigi" ga asoslanib, ertaga uchun har bir salat bo\'yicha aniq tayyorlash varaqasini (necha kg tayyorlash kerak) tuzib ber. Zarur bo\'lsa skladga kirim qilish uchun <<<AGENT_ACTIONS>>> adjust_stock tugmalarini ham taklif qil.' : 'На основе продаж за 7 дней и текущих остатков "omborQoldigi" составь точный план приготовления салатов на завтра (сколько кг каждого сделать). При необходимости предложи кнопки <<<AGENT_ACTIONS>>> adjust_stock для прихода на склад.',
+    'debt-action-plan': isUz ? 'Muddati o\'tgan va eng katta qarzdorlar bo\'yicha ustuvor qarz undirish rejasini tuz (yoshi, va\'da sanasi, Telegram bor-yo\'qligi bilan). Telegram eslatma yuborish va va\'da sanasini belgilash uchun tayyor <<<AGENT_ACTIONS>>> amallarini chiqar.' : 'Составь приоритетный план сбора долгов по просроченным и крупным должникам (возраст, дата обещания, наличие Telegram). Верни готовые действия <<<AGENT_ACTIONS>>> для напоминаний в Telegram и установки дат обещания.',
+    'cash-audit': isUz ? '"bugungiKassa" va "oxirgiQarzTolovlari" asosida bugungi real tushgan naqd/klik pul, undirilgan qarzlar, berilgan konsignatsiya va marja auditini qil. Oxirida kunlik hisobot yuborish (send_day_summary) va Excel eksport (export_excel) uchun <<<AGENT_ACTIONS>>> tugmalarini ber.' : 'По данным "bugungiKassa" и "oxirgiQarzTolovlari" сделай аудит кассы: реальные наличные/клик, возвращённые долги, новая консигнация и маржа. В конце предложи кнопки <<<AGENT_ACTIONS>>> для отправки отчёта (send_day_summary) и экспорта Excel (export_excel).',
+    'courier-brief': isUz ? '"faolBuyurtmalar" va "kuryerlar" bo\'yicha yetkazilishi kerak bo\'lgan buyurtmalar, kuryersiz qolgan zakazlar va marshrut holatini qisqa tahlil qil. Marshrutni optimallashtirish (optimize_route) va kerak bo\'lsa kuryer biriktirish (assign_courier) uchun <<<AGENT_ACTIONS>>> tugmalarini chiqar.' : 'Сделай брифинг по "faolBuyurtmalar" и "kuryerlar": активные доставки, заказы без курьера и статус маршрута. Предложи кнопки <<<AGENT_ACTIONS>>> для оптимизации маршрута (optimize_route) и назначения курьера (assign_courier).',
+    'agent-capabilities': isUz ? 'Hozir TeeGu.PRO AI agenti sifatida nimalar tahlil qila olasan va qanday real biznes amallarini (qarz to\'lovi, va\'da sanasi, sklad, kuryer, buyurtma holati, maxsus narx, Telegram hisobot/eslatma, ovozli buyurtma, biznes-qoida, simulyator, UI dizayn) bajara olasan? Har biriga qisqa misol bilan chiroyli ro\'yxat ber.' : 'Перечисли кратко с примерами всё, что ты умеешь как AI-агент TeeGu.PRO: аналитика, 12 исполняемых бизнес-действий (оплата долга, дата обещания, склад, курьер, статусы, спеццены, Telegram-напоминания/отчёты), голосовые заказы, бизнес-правила, симулятор и управление UI.'
   };
   
   const text = queries[type] || type;
@@ -6234,6 +6350,7 @@ function cleanTextForSpeech(rawText) {
     .replace(/<<<BIZ_RULES>>>[\s\S]*?(?:<<<END_BIZ_RULES>>>|$)/g, ' ')
     .replace(/<<<SIM_SCENARIO>>>[\s\S]*?(?:<<<END_SIM_SCENARIO>>>|$)/g, ' ')
     .replace(/<<<VOICE_ORDER>>>[\s\S]*?(?:<<<END_VOICE_ORDER>>>|$)/g, ' ')
+    .replace(/<<<AGENT_ACTIONS>>>[\s\S]*?(?:<<<END_AGENT_ACTIONS>>>|$)/g, ' ')
     .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1')
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/<[^>]+>/g, ' ')
@@ -8098,6 +8215,406 @@ async function commitVoiceOrderFromChat(msgIdx) {
   }
   currentDriveParsedOrder = draft;
   return await confirmDriveVoiceOrder(false);
+}
+
+// ==================== AI EXECUTABLE AGENT ACTIONS ====================
+const AGENT_ACTION_TYPES = new Set([
+  'record_debt_payment',
+  'set_promise_date',
+  'send_debt_reminder',
+  'adjust_stock',
+  'update_order_status',
+  'assign_courier',
+  'set_client_price',
+  'send_day_summary',
+  'send_warehouse_tg',
+  'optimize_route',
+  'export_excel',
+  'open_broadcast'
+]);
+
+const VALID_ORDER_STATUSES = new Set(['new', 'preparing', 'delivering', 'done', 'cancelled']);
+
+function normalizeAgentDateInput(raw) {
+  if (raw === undefined || raw === null) return '';
+  const s = String(raw).trim();
+  if (!s) return '';
+  const low = s.toLowerCase();
+  if (low === 'today' || low === 'bugun' || low === 'сегодня') return getLocalDateString(0);
+  if (low === 'yesterday' || low === 'kecha' || low === 'вчера') return getLocalDateString(-1);
+  if (low === 'tomorrow' || low === 'ertaga' || low === 'завтра') return getLocalDateString(1);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmY = s.match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
+  if (dmY) return `${dmY[3]}-${dmY[2]}-${dmY[1]}`;
+  return '';
+}
+
+function resolveAgentClient(clientId, clientName) {
+  const hasId = clientId !== undefined && clientId !== null && String(clientId).trim() !== '';
+  if (hasId) {
+    const byId = (state.clients || []).find(c => c && String(c.id) === String(clientId));
+    if (byId) return byId;
+  }
+  const needle = clientName ? translitCyrToLat(String(clientName)).trim() : '';
+  if (needle) {
+    const exact = (state.clients || []).find(c => c && c.name && translitCyrToLat(c.name).trim() === needle);
+    if (exact) return exact;
+    const partial = (state.clients || []).find(c => {
+      if (!c || !c.name) return false;
+      const cn = translitCyrToLat(c.name).trim();
+      return cn.includes(needle) || needle.includes(cn);
+    });
+    if (partial) return partial;
+  }
+  if (hasId) {
+    const ordById = (state.orders || []).find(o => o && String(o.clientId) === String(clientId));
+    if (ordById) return { id: ordById.clientId, name: ordById.client || clientName || 'Mijoz', phone: ordById.phone || '', _virtual: true };
+  }
+  if (needle) {
+    const ordByName = (state.orders || []).find(o => {
+      if (!o || !o.client) return false;
+      const on = translitCyrToLat(o.client).trim();
+      return on.includes(needle) || needle.includes(on);
+    });
+    if (ordByName && ordByName.clientId !== undefined && ordByName.clientId !== null && String(ordByName.clientId) !== '') {
+      return { id: ordByName.clientId, name: ordByName.client || clientName || 'Mijoz', phone: ordByName.phone || '', _virtual: true };
+    }
+  }
+  return null;
+}
+
+function resolveAgentProduct(productId, productName) {
+  const hasId = productId !== undefined && productId !== null && String(productId).trim() !== '';
+  if (hasId) {
+    const byId = (PRODUCTS || []).find(p => p && String(p.id) === String(productId));
+    if (byId) return byId;
+  }
+  const needle = translitCyrToLat(String(productName || productId || '')).trim();
+  if (!needle) return null;
+  const exact = (PRODUCTS || []).find(p => p && (
+    translitCyrToLat(p.nameUz || '').trim() === needle ||
+    translitCyrToLat(p.name || '').trim() === needle ||
+    translitCyrToLat(String(p.id || '')).trim() === needle
+  ));
+  if (exact) return exact;
+  return (PRODUCTS || []).find(p => p && (
+    translitCyrToLat(p.nameUz || '').includes(needle) ||
+    translitCyrToLat(p.name || '').includes(needle) ||
+    translitCyrToLat(String(p.id || '')).includes(needle)
+  )) || null;
+}
+
+function resolveAgentOrder(orderId, clientName) {
+  const hasId = orderId !== undefined && orderId !== null && String(orderId).trim() !== '';
+  if (hasId) {
+    const byId = (state.orders || []).find(o => o && String(o.id) === String(orderId));
+    if (byId) return byId;
+  }
+  const needle = clientName ? translitCyrToLat(String(clientName)).trim() : '';
+  if (!needle) return null;
+  const candidates = (state.orders || []).filter(o => {
+    if (!o || o.status === 'cancelled' || !o.client) return false;
+    const on = translitCyrToLat(o.client).trim();
+    return on.includes(needle) || needle.includes(on);
+  });
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    const aDone = (a.status === 'done' || a.delivered) ? 1 : 0;
+    const bDone = (b.status === 'done' || b.delivered) ? 1 : 0;
+    if (aDone !== bDone) return aDone - bDone;
+    return new Date(b.date || 0) - new Date(a.date || 0);
+  });
+  return candidates[0];
+}
+
+function extractAgentActions(rawText) {
+  if (!rawText || typeof rawText !== 'string') return { cleanText: rawText || '', agentActions: [] };
+  const match = rawText.match(/<<<AGENT_ACTIONS>>>([\s\S]*?)<<<END_AGENT_ACTIONS>>>/);
+  if (!match) return { cleanText: rawText, agentActions: [] };
+  const cleanText = rawText.replace(/<<<AGENT_ACTIONS>>>[\s\S]*?<<<END_AGENT_ACTIONS>>>/g, '').trim();
+  const payloadStr = match[1].trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(payloadStr);
+    const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.actions) ? parsed.actions : []);
+    const agentActions = list.filter(a => a && typeof a === 'object' && AGENT_ACTION_TYPES.has(String(a.type || '')));
+    return { cleanText, agentActions };
+  } catch (e) {
+    return { cleanText, agentActions: [] };
+  }
+}
+
+function describeAgentAction(act) {
+  if (!act || !act.type) return '';
+  const isUz = lang === 'uz';
+  const dateNorm = normalizeAgentDateInput(act.paidDate || act.promiseDate || act.date);
+  const dateLabel = dateNorm ? formatPaymentDate(dateNorm) : '';
+  switch (act.type) {
+    case 'record_debt_payment': {
+      const target = act.clientName || act.clientId || 'Mijoz';
+      const isFull = act.mode === 'full' || !(Number(act.amount) > 0);
+      const sumTxt = isFull ? (isUz ? "to'liq qarzni yopish" : 'закрыть весь долг') : `${fmt(Number(act.amount))} so'm`;
+      const dTxt = dateLabel ? ` (${dateLabel})` : '';
+      return `💸 ${target}: ${sumTxt}${dTxt}`;
+    }
+    case 'set_promise_date': {
+      const target = act.clientName || act.clientId || 'Mijoz';
+      return dateLabel
+        ? (isUz ? `📅 ${target}: va'da sanasi → ${dateLabel}` : `📅 ${target}: дата обещания → ${dateLabel}`)
+        : (isUz ? `📅 ${target}: va'da sanasini tozalash` : `📅 ${target}: очистить дату обещания`);
+    }
+    case 'send_debt_reminder': {
+      if (act.target === 'overdue' || (!act.clientId && !act.clientName)) {
+        return isUz ? "📩 Muddati o'tgan qarzdorlarga Telegram eslatma yuborish" : '📩 Отправить Telegram-напоминания просроченным должникам';
+      }
+      return isUz ? `📩 ${act.clientName || act.clientId} ga Telegram qarz eslatma yuborish` : `📩 Напомнить о долге в Telegram: ${act.clientName || act.clientId}`;
+    }
+    case 'adjust_stock': {
+      const prod = resolveAgentProduct(act.productId, act.productName || act.product);
+      const name = prod ? (prod.nameUz || prod.name) : (act.productName || act.productId || 'Mahsulot');
+      const d = Number(act.delta) || 0;
+      const unit = prod ? (prod.unit || 'kg') : 'kg';
+      return `🏭 ${name}: ${d >= 0 ? '+' : ''}${d} ${unit}${act.reason ? ` (${act.reason})` : ''}`;
+    }
+    case 'update_order_status': {
+      const labels = isUz
+        ? { new: 'Yangi', preparing: 'Tayyorlanmoqda', delivering: 'Yetkazilmoqda', done: 'Yetkazildi', cancelled: 'Bekor qilindi' }
+        : { new: 'Новый', preparing: 'Готовится', delivering: 'В доставке', done: 'Доставлен', cancelled: 'Отменён' };
+      const target = act.clientName || (act.orderId ? `#${act.orderId}` : 'Buyurtma');
+      return `📦 ${target}: holat → ${labels[act.status] || act.status}`;
+    }
+    case 'assign_courier': {
+      const target = act.clientName || (act.orderId ? `#${act.orderId}` : 'Buyurtma');
+      return isUz ? `🛵 ${target}: kuryer → ${act.courierName || act.courier || ''}` : `🛵 ${target}: курьер → ${act.courierName || act.courier || ''}`;
+    }
+    case 'set_client_price': {
+      const prod = resolveAgentProduct(act.productId, act.productName || act.product);
+      const pName = prod ? (prod.nameUz || prod.name) : (act.productName || act.productId || 'Mahsulot');
+      const target = act.clientName || act.clientId || 'Mijoz';
+      if (act.price === null || act.price === '') {
+        return isUz ? `🏷️ ${target} (${pName}): maxsus narxni olib tashlash` : `🏷️ ${target} (${pName}): убрать спеццену`;
+      }
+      return isUz ? `🏷️ ${target} (${pName}): maxsus narx → ${fmt(Number(act.price))} so'm` : `🏷️ ${target} (${pName}): спеццена → ${fmt(Number(act.price))} сум`;
+    }
+    case 'send_day_summary':
+      return dateLabel
+        ? (isUz ? `📊 ${dateLabel} uchun kunlik Telegram hisobot yuborish` : `📊 Отправить дневной отчёт в Telegram за ${dateLabel}`)
+        : (isUz ? '📊 Bugungi kunlik hisobotni Telegramga yuborish' : '📊 Отправить сводку дня в Telegram');
+    case 'send_warehouse_tg':
+      return isUz ? '🏭 Sklad qoldig\'ini Telegramga yuborish' : '🏭 Отправить остатки склада в Telegram';
+    case 'optimize_route':
+      return isUz ? '🗺️ Yetkazib berish marshrutini optimallashtirish' : '🗺️ Оптимизировать маршрут доставки';
+    case 'export_excel':
+      return isUz ? '📥 Excel (CSV) hisobotni yuklab olish' : '📥 Экспортировать отчёт в Excel (CSV)';
+    case 'open_broadcast':
+      return act.template === 'pricelist' || act.template === 'prices'
+        ? (isUz ? '📢 Narxnoma rassilka oynasini ochish' : '📢 Открыть рассылку прайс-листа')
+        : (isUz ? '📢 Telegram rassilka oynasini ochish' : '📢 Открыть окно Telegram-рассылки');
+    default:
+      return String(act.type);
+  }
+}
+
+async function executeAgentAction(act) {
+  if (!act || typeof act !== 'object' || !AGENT_ACTION_TYPES.has(String(act.type || ''))) {
+    return { ok: false, message: lang === 'uz' ? 'Noma\'lum amal' : 'Неизвестное действие' };
+  }
+  const isUz = lang === 'uz';
+  try {
+    switch (act.type) {
+      case 'record_debt_payment': {
+        const cl = resolveAgentClient(act.clientId, act.clientName);
+        if (!cl) return { ok: false, message: isUz ? 'Mijoz topilmadi' : 'Клиент не найден' };
+        const dateStr = normalizeAgentDateInput(act.paidDate || act.date);
+        const unpaidOrders = (state.orders || []).filter(o => String(o.clientId) === String(cl.id) && isDebtOrder(o));
+        if (!unpaidOrders.length) return { ok: false, message: isUz ? `${cl.name}: to'lanmagan qarz topilmadi` : `${cl.name}: долг не найден` };
+        const amount = Number(act.amount) || 0;
+        if (act.mode === 'partial' || (amount > 0 && act.mode !== 'full')) {
+          if (amount <= 0) return { ok: false, message: isUz ? 'Summa kiritilmagan' : 'Сумма не указана' };
+          const res = applyPartialPaymentForClient(cl.id, amount, dateStr);
+          if (!res.ok) return { ok: false, message: isUz ? 'Qarz to\'lovi yozilmadi' : 'Не удалось записать оплату' };
+          return { ok: true, message: `${cl.name}: ${fmt(res.applied)} so'm (${formatPaymentDate(res.payInfo.dateStr)})` };
+        }
+        const payInfo = resolvePaymentDateInfo(dateStr);
+        markDebtPaid(cl.id, dateStr, true);
+        return { ok: true, message: `${cl.name}: ${isUz ? "to'liq yopildi" : 'долг закрыт'} (${formatPaymentDate(payInfo.dateStr)})` };
+      }
+      case 'set_promise_date': {
+        const cl = resolveAgentClient(act.clientId, act.clientName);
+        if (!cl || cl._virtual) return { ok: false, message: isUz ? 'Mijoz bazadan topilmadi' : 'Клиент не найден в базе' };
+        const dateStr = normalizeAgentDateInput(act.promiseDate || act.date);
+        cl.promiseDate = dateStr || '';
+        await db.collection('clients').doc(String(cl.id)).set({ promiseDate: dateStr || null }, { merge: true });
+        try { renderDebts(); renderClientsList(); } catch (e) {}
+        return { ok: true, message: dateStr ? `${cl.name}: ${formatPaymentDate(dateStr)}` : `${cl.name}: ${isUz ? 'tozalandi' : 'очищено'}` };
+      }
+      case 'send_debt_reminder': {
+        if (act.target === 'overdue' || (!act.clientId && !act.clientName)) {
+          await sendOverdueDebtReminders();
+          return { ok: true, message: isUz ? 'Eslatmalar yuborish yakunlandi' : 'Рассылка напоминаний выполнена' };
+        }
+        const cl = resolveAgentClient(act.clientId, act.clientName);
+        if (!cl) return { ok: false, message: isUz ? 'Mijoz topilmadi' : 'Клиент не найден' };
+        await sendDebtReminder(cl.id);
+        return { ok: true, message: `${cl.name}: ${isUz ? 'eslatma yuborildi' : 'напоминание отправлено'}` };
+      }
+      case 'adjust_stock': {
+        const prod = resolveAgentProduct(act.productId, act.productName || act.product);
+        if (!prod) return { ok: false, message: isUz ? 'Mahsulot topilmadi' : 'Продукт не найден' };
+        const delta = Number(act.delta);
+        if (isNaN(delta) || delta === 0) return { ok: false, message: isUz ? 'Miqdor (delta) noto\'g\'ri' : 'Неверное количество (delta)' };
+        quickAdjustStock(prod.id, delta, act.reason || 'AI Agent amali');
+        return { ok: true, message: `${prod.nameUz || prod.name}: ${delta >= 0 ? '+' : ''}${roundQty(delta)} → ${roundQty(prod.stock)} ${prod.unit || 'kg'}` };
+      }
+      case 'update_order_status': {
+        const st = String(act.status || '').trim();
+        if (!VALID_ORDER_STATUSES.has(st)) return { ok: false, message: isUz ? 'Status noto\'g\'ri' : 'Неверный статус' };
+        const ord = resolveAgentOrder(act.orderId, act.clientName);
+        if (!ord) return { ok: false, message: isUz ? 'Buyurtma topilmadi' : 'Заказ не найден' };
+        window.updateOrderStatus(ord.id, st);
+        return { ok: true, message: `${ord.client || '#' + ord.id} → ${st}` };
+      }
+      case 'assign_courier': {
+        const ord = resolveAgentOrder(act.orderId, act.clientName);
+        if (!ord) return { ok: false, message: isUz ? 'Buyurtma topilmadi' : 'Заказ не найден' };
+        const courierName = String(act.courierName || act.courier || '').trim();
+        if (!courierName) return { ok: false, message: isUz ? 'Kuryer nomi kiritilmagan' : 'Имя курьера не указано' };
+        ord.courier = courierName;
+        if (ord.status === 'new') {
+          ord.status = 'delivering';
+          ord.delivered = false;
+        }
+        await db.collection('orders').doc(String(ord.id)).update({
+          courier: courierName,
+          status: ord.status,
+          delivered: Boolean(ord.delivered)
+        });
+        try {
+          renderOrdersList(document.getElementById('ordersSearch')?.value || '');
+          renderDelivery();
+          renderDashboard();
+          if (typeof renderDriveModeNextStop === 'function') renderDriveModeNextStop();
+        } catch (e) {}
+        return { ok: true, message: `${ord.client || '#' + ord.id} → ${courierName}` };
+      }
+      case 'set_client_price': {
+        const cl = resolveAgentClient(act.clientId, act.clientName);
+        if (!cl || cl._virtual) return { ok: false, message: isUz ? 'Mijoz bazadan topilmadi' : 'Клиент не найден в базе' };
+        const prod = resolveAgentProduct(act.productId, act.productName || act.product);
+        if (!prod) return { ok: false, message: isUz ? 'Mahsulot topilmadi' : 'Продукт не найден' };
+        if (!cl.customPrices || typeof cl.customPrices !== 'object') cl.customPrices = {};
+        if (act.price === null || act.price === '') {
+          delete cl.customPrices[prod.id];
+        } else {
+          const price = Number(act.price);
+          if (isNaN(price) || price < 0) return { ok: false, message: isUz ? 'Narx noto\'g\'ri' : 'Неверная цена' };
+          cl.customPrices[prod.id] = price;
+        }
+        await db.collection('clients').doc(String(cl.id)).set({ customPrices: cl.customPrices }, { merge: true });
+        try { renderClientsList(); renderProductsGrid(); } catch (e) {}
+        return { ok: true, message: `${cl.name} (${prod.nameUz || prod.name}): ${act.price === null || act.price === '' ? (isUz ? "standart narx" : 'стандарт') : fmt(Number(act.price)) + " so'm"}` };
+      }
+      case 'send_day_summary': {
+        const dateStr = normalizeAgentDateInput(act.date);
+        await sendDaySummary(dateStr || undefined);
+        return { ok: true, message: isUz ? 'Kunlik hisobot yuborildi' : 'Дневной отчёт отправлен' };
+      }
+      case 'send_warehouse_tg': {
+        await sendWarehouseToTelegram();
+        return { ok: true, message: isUz ? 'Sklad qoldig\'i yuborildi' : 'Остатки склада отправлены' };
+      }
+      case 'optimize_route': {
+        if (typeof showPage === 'function') showPage('delivery');
+        optimizeAdminDeliveryRoute();
+        return { ok: true, message: isUz ? 'Marshrut optimallashtirildi' : 'Маршрут оптимизирован' };
+      }
+      case 'export_excel': {
+        exportToExcel();
+        return { ok: true, message: isUz ? 'Excel yuklab olindi' : 'Excel экспортирован' };
+      }
+      case 'open_broadcast': {
+        const tpl = act.template === 'prices' ? 'pricelist' : (act.template || null);
+        openBroadcastModal(tpl);
+        return { ok: true, message: isUz ? 'Rassilka oynasi ochildi' : 'Окно рассылки открыто' };
+      }
+      default:
+        return { ok: false, message: isUz ? 'Amal qo\'llab-quvvatlanmaydi' : 'Действие не поддерживается' };
+    }
+  } catch (err) {
+    return { ok: false, message: err?.message || String(err) };
+  }
+}
+
+function renderAiAgentActionsCard(actions, msgIdx) {
+  if (!Array.isArray(actions) || !actions.length) return '';
+  const isUz = lang === 'uz';
+  const pendingCount = actions.filter(a => a && a._status !== 'done').length;
+  const runAllBtn = pendingCount > 1
+    ? `<button class="ai-agent-action-btn" style="background:rgba(245,184,65,0.2);color:#f5b841;border-color:rgba(245,184,65,0.45);" onclick="runAllAiAgentActions(${msgIdx})">🚀 ${isUz ? 'Barchasini bajarish' : 'Выполнить все'}</button>`
+    : '';
+  const rowsHtml = actions.map((act, aIdx) => {
+    const desc = escapeHTML(describeAgentAction(act));
+    const status = act?._status || '';
+    const meta = act?._resultMsg
+      ? `<div class="ai-agent-action-meta">${escapeHTML(act._resultMsg)}</div>`
+      : '';
+    let ctrl = '';
+    if (status === 'done') {
+      ctrl = `<span class="ai-agent-action-status">✅ ${isUz ? 'Bajarildi' : 'Готово'}</span>`;
+    } else if (status === 'error') {
+      ctrl = `<button class="ai-agent-action-btn" style="border-color:rgba(247,90,90,0.45);background:rgba(247,90,90,0.14);color:var(--danger);" onclick="runAiAgentAction(${msgIdx}, ${aIdx})">↻ ${isUz ? 'Qayta' : 'Повтор'}</button>`;
+    } else {
+      ctrl = `<button class="ai-agent-action-btn" onclick="runAiAgentAction(${msgIdx}, ${aIdx})">✅ ${isUz ? 'Bajarish' : 'Выполнить'}</button>`;
+    }
+    return `
+      <div class="ai-agent-action-row">
+        <div class="ai-agent-action-desc">${desc}${meta}</div>
+        ${ctrl}
+      </div>
+    `;
+  }).join('');
+  return `
+    <div class="ai-agent-actions-box">
+      <div class="ai-agent-actions-header">
+        <span>🤖 ${isUz ? 'AI AGENT AMALLARI' : 'ДЕЙСТВИЯ AI-АГЕНТА'} (${actions.length})</span>
+        ${runAllBtn}
+      </div>
+      ${rowsHtml}
+    </div>
+  `;
+}
+
+async function runAiAgentAction(msgIdx, actIdx) {
+  const m = Array.isArray(aiChatHistory) ? aiChatHistory[msgIdx] : null;
+  if (!m || !Array.isArray(m.agentActions) || !m.agentActions[actIdx]) return false;
+  const act = m.agentActions[actIdx];
+  const res = await executeAgentAction(act);
+  act._status = res.ok ? 'done' : 'error';
+  act._resultMsg = res.message || '';
+  try { localStorage.setItem('aiChatHistory', JSON.stringify(aiChatHistory.slice(-20))); } catch (e) {}
+  renderAiPage();
+  showToast((res.ok ? '✅ ' : '❌ ') + (res.message || ''), res.ok ? 'success' : 'error');
+  return Boolean(res.ok);
+}
+
+async function runAllAiAgentActions(msgIdx) {
+  const m = Array.isArray(aiChatHistory) ? aiChatHistory[msgIdx] : null;
+  if (!m || !Array.isArray(m.agentActions)) return 0;
+  let okCount = 0;
+  for (let i = 0; i < m.agentActions.length; i++) {
+    const act = m.agentActions[i];
+    if (!act || act._status === 'done') continue;
+    const res = await executeAgentAction(act);
+    act._status = res.ok ? 'done' : 'error';
+    act._resultMsg = res.message || '';
+    if (res.ok) okCount++;
+  }
+  try { localStorage.setItem('aiChatHistory', JSON.stringify(aiChatHistory.slice(-20))); } catch (e) {}
+  renderAiPage();
+  showToast(lang === 'uz' ? `✅ ${okCount} ta amal bajarildi` : `✅ Выполнено действий: ${okCount}`, okCount > 0 ? 'success' : 'info');
+  return okCount;
 }
 
 // ==================== BOOTSTRAP (after all declarations) ====================
