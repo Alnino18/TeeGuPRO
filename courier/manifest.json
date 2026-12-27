@@ -2,7 +2,7 @@
   "name": "TeeGu Kuryer",
   "short_name": "TeeGu Kuryer",
   "description": "TeeGu kuryerlari uchun mobil ilova",
-  "id": "/TeeGuPRO/courier",
+  "id": "./",
   "start_url": "./index.html",
   "display": "standalone",
   "scope": "./",
@@ -12,7 +12,7 @@
   "icons": [
     {
       "src": "./courier-icon.png",
-      "sizes": "192x192 512x512 1024x1024",
+      "sizes": "1024x1024",
       "type": "image/png",
       "purpose": "any maskable"
     }

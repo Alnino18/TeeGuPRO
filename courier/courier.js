@@ -23,8 +23,8 @@ if (typeof db.enablePersistence === 'function') {
 let allCouriers = [];
 let allClientsMap = {};
 try {
-  const cachedClients = JSON.parse(localStorage.getItem('teegu_cached_clients') || 'null');
-  if (cachedClients && typeof cachedClients === 'object') {
+  const cachedClients = JSON.parse(localStorage.getItem('teegu_cached_courier_clients') || 'null');
+  if (cachedClients && typeof cachedClients === 'object' && !Array.isArray(cachedClients)) {
     allClientsMap = cachedClients;
   }
 } catch (e) {}
@@ -35,19 +35,30 @@ try {
   const cachedOrders = JSON.parse(localStorage.getItem('teegu_cached_courier_orders') || 'null');
   if (Array.isArray(cachedOrders) && cachedOrders.length) {
     allCourierOrdersRaw = cachedOrders;
-    myOrders = cachedOrders;
   }
 } catch (e) {}
 let deliveredOrders = [];
 let SETTINGS = {};
 let loggedCourierName = localStorage.getItem('courierAuth') || null;
 let routeSummary = null;
+let courierOrdersUnsub = null;
+let courierAppliedThemeVarKeys = new Set();
+let courierToastTimer = null;
+
+function escapeHTML(str) {
+  if (str === undefined || str === null) return '';
+  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function getCourierOrdersCacheKey() {
+  return loggedCourierName ? `teegu_cached_courier_orders_${loggedCourierName}` : 'teegu_cached_courier_orders';
+}
 
 function getCourierLocalDateStr(d) {
   if (!d) return '';
   if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
   const dt = (d instanceof Date) ? d : new Date(d);
-  if (isNaN(dt.getTime())) return new Date().toISOString().slice(0, 10);
+  if (isNaN(dt.getTime())) return '';
   const yr = dt.getFullYear();
   const mo = String(dt.getMonth() + 1).padStart(2, '0');
   const da = String(dt.getDate()).padStart(2, '0');
@@ -61,6 +72,7 @@ function getCourierDateOffsetStr(offsetDays = 0) {
 }
 
 let selectedCourierDate = getCourierDateOffsetStr(0);
+if (allCourierOrdersRaw.length) filterOrdersBySelectedDate();
 
 function initCourierDatePicker() {
   const input = document.getElementById('courierDateInput');
@@ -128,22 +140,22 @@ function filterOrdersBySelectedDate(targetDate) {
   const dateStr = targetDate || selectedCourierDate || getCourierDateOffsetStr(0);
   selectedCourierDate = dateStr;
 
-  if (allCourierOrdersRaw && allCourierOrdersRaw.length > 0) {
-    deliveredOrders = allCourierOrdersRaw.filter(o => {
-      const isDone = !!(o.delivered || o.status === 'done');
-      if (!isDone) return false;
-      const dStr = o.deliveredAt ? getCourierLocalDateStr(o.deliveredAt) : getCourierLocalDateStr(o.date);
-      return dStr === dateStr || getCourierLocalDateStr(o.date) === dateStr;
-    });
+  const rawArr = Array.isArray(allCourierOrdersRaw) ? allCourierOrdersRaw : [];
+  deliveredOrders = rawArr.filter(o => {
+    if (!o || o.status === 'cancelled') return false;
+    const isDone = !!(o.delivered || o.status === 'done');
+    if (!isDone) return false;
+    const dStr = o.deliveredAt ? getCourierLocalDateStr(o.deliveredAt) : getCourierLocalDateStr(o.date);
+    return dStr === dateStr;
+  });
 
-    myOrders = allCourierOrdersRaw
-      .filter(o => !o.delivered && o.status !== 'done' && o.status !== 'cancelled')
-      .filter(o => {
-        const dStr = getCourierLocalDateStr(o.date);
-        return dStr === dateStr || !dStr;
-      })
-      .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
-  }
+  myOrders = rawArr
+    .filter(o => o && !o.delivered && o.status !== 'done' && o.status !== 'cancelled')
+    .filter(o => {
+      const dStr = getCourierLocalDateStr(o.date);
+      return dStr === dateStr || !dStr;
+    })
+    .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
 }
 
 function setCourierDateQuick(dayType) {
@@ -190,7 +202,7 @@ db.collection('couriers').onSnapshot(snap => {
   allCouriers = snap.docs.map(d => d.data());
   const select = document.getElementById('courierSelect');
   if(select) {
-    select.innerHTML = '<option value="">-- Tanlang --</option>' + allCouriers.map(c => `<option value="${c.name}">${c.name}</option>`).join('');
+    select.innerHTML = '<option value="">-- Tanlang --</option>' + allCouriers.map(c => `<option value="${escapeHTML(c.name||'')}">${escapeHTML(c.name||'')}</option>`).join('');
   }
 }, err => {
   alert("Firebase xatosi: " + err.message);
@@ -203,7 +215,7 @@ db.collection('clients').onSnapshot(snap => {
     if (d.data() && d.data().id) allClientsMap[String(d.data().id)] = d.data();
   });
   try {
-    localStorage.setItem('teegu_cached_clients', JSON.stringify(allClientsMap));
+    localStorage.setItem('teegu_cached_courier_clients', JSON.stringify(allClientsMap));
   } catch (e) {}
   if (myOrders.length) renderOrders();
 }, err => {
@@ -254,21 +266,43 @@ function login() {
 }
 
 function logout() {
+  if (typeof courierOrdersUnsub === 'function') {
+    try { courierOrdersUnsub(); } catch (e) {}
+    courierOrdersUnsub = null;
+  }
   localStorage.removeItem('courierAuth');
   loggedCourierName = null;
+  allCourierOrdersRaw = [];
+  myOrders = [];
+  deliveredOrders = [];
   routeSummary = null;
+  const pinEl = document.getElementById('courierPin');
+  if (pinEl) pinEl.value = '';
   showLoginScreen();
 }
 
 function startOrdersListener() {
   if(!loggedCourierName) return;
+  if (typeof courierOrdersUnsub === 'function') {
+    try { courierOrdersUnsub(); } catch (e) {}
+    courierOrdersUnsub = null;
+  }
+  try {
+    const cached = JSON.parse(localStorage.getItem(getCourierOrdersCacheKey()) || localStorage.getItem('teegu_cached_courier_orders') || 'null');
+    if (Array.isArray(cached) && cached.length) {
+      allCourierOrdersRaw = cached;
+      filterOrdersBySelectedDate();
+      renderOrders();
+    }
+  } catch (e) {}
   
-  db.collection('orders')
+  courierOrdersUnsub = db.collection('orders')
     .where('courier', '==', loggedCourierName)
     .onSnapshot(snap => {
       allCourierOrdersRaw = snap.docs.map(d => d.data());
       filterOrdersBySelectedDate();
       try {
+        localStorage.setItem(getCourierOrdersCacheKey(), JSON.stringify(allCourierOrdersRaw));
         localStorage.setItem('teegu_cached_courier_orders', JSON.stringify(allCourierOrdersRaw));
       } catch (e) {}
       routeSummary = null;
@@ -276,7 +310,7 @@ function startOrdersListener() {
     }, err => {
       console.warn("Courier orders error (using offline cache):", err.message);
       try {
-        const cached = JSON.parse(localStorage.getItem('teegu_cached_courier_orders') || 'null');
+        const cached = JSON.parse(localStorage.getItem(getCourierOrdersCacheKey()) || localStorage.getItem('teegu_cached_courier_orders') || 'null');
         if (Array.isArray(cached) && cached.length) {
           allCourierOrdersRaw = cached;
           filterOrdersBySelectedDate();
@@ -287,9 +321,15 @@ function startOrdersListener() {
 }
 
 function getOrderCoords(o) {
-  if (o.lat && o.lng) return { lat: parseFloat(o.lat), lng: parseFloat(o.lng) };
+  if (o.lat && o.lng) {
+    const lat = parseFloat(o.lat), lng = parseFloat(o.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
   const c = allClientsMap[o.clientId];
-  if (c && c.lat && c.lng) return { lat: parseFloat(c.lat), lng: parseFloat(c.lng) };
+  if (c && c.lat && c.lng) {
+    const lat = parseFloat(c.lat), lng = parseFloat(c.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
   return null;
 }
 
@@ -427,12 +467,12 @@ function renderOrders(customOrders, targetDate) {
 
   container.innerHTML = myOrders.map(o => {
     const d = new Date(o.date);
-    const dateStr = d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'});
+    const dateStr = isNaN(d.getTime()) ? '—' : d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'});
     const coords = getOrderCoords(o);
     
     let mapBtn = '';
     if (coords) {
-      mapBtn = `<a href="yandexnavi://build_route_on_map?lat_to=${coords.lat}&lon_to=${coords.lng}" data-web-fallback="https://yandex.ru/maps/?rtext=~${coords.lat},${coords.lng}" onclick="openNavigator(event, ${coords.lat}, ${coords.lng})" target="_blank" class="btn btn-outline" style="padding:10px; flex:1" title="Yandex Navigator">🧭 Navigator</a>`;
+      mapBtn = `<a href="yandexnavi://build_route_on_map?lat_to=${coords.lat}&lon_to=${coords.lng}" data-web-fallback="https://yandex.ru/maps/?rtext=~${coords.lat},${coords.lng}" onclick="openNavigator(event, ${coords.lat}, ${coords.lng})" class="btn btn-outline" style="padding:10px; flex:1" title="Yandex Navigator">🧭 Navigator</a>`;
     }
     
     let stepBadge = '';
@@ -449,37 +489,41 @@ function renderOrders(customOrders, targetDate) {
       : '';
     
     const oId = String(o.id || '');
+    const oIdEsc = escapeHTML(oId);
+    const phoneVal = o.phone || (allClientsMap[o.clientId]?.phone) || '';
+    const phoneHref = String(phoneVal).replace(/[^\d+]/g, '');
+    const addrVal = o.address || (allClientsMap[o.clientId]?.address) || 'Manzil kiritilmagan';
     return `
       <div class="order-card" style="${o.stepNum ? 'border-color:rgba(124,106,247,0.4);' : ''}">
         ${stepBadge}
         ${statusPill}
         <div class="order-header">
-          <div class="order-id">#${oId.slice(-4)}</div>
+          <div class="order-id">#${escapeHTML(oId.slice(-4))}</div>
           <div class="order-date">${dateStr}</div>
         </div>
-        <div class="order-client">${o.client || 'Mijoz'}</div>
-        ${(o.phone || (allClientsMap[o.clientId]?.phone)) ? `<a href="tel:${o.phone || allClientsMap[o.clientId]?.phone}" class="order-phone">📞 ${o.phone || allClientsMap[o.clientId]?.phone}</a>` : ''}
-        <div class="order-address">📍 ${o.address || (allClientsMap[o.clientId]?.address) || 'Manzil kiritilmagan'}</div>
+        <div class="order-client">${escapeHTML(o.client || 'Mijoz')}</div>
+        ${phoneVal ? `<a href="tel:${phoneHref}" class="order-phone">📞 ${escapeHTML(phoneVal)}</a>` : ''}
+        <div class="order-address">📍 ${escapeHTML(addrVal)}</div>
         
         <div class="order-items">
-          ${(o.items || []).map(i => `<div>${i.emoji || '🥗'} ${i.nameUz || i.name || 'Mahsulot'} — <b>${i.qty}${i.unit||'kg'}</b></div>`).join('')}
+          ${(Array.isArray(o.items) ? o.items : []).map(i => `<div>${i.emoji || '🥗'} ${escapeHTML(i.nameUz || i.name || 'Mahsulot')} — <b>${i.qty}${escapeHTML(i.unit||'kg')}</b></div>`).join('')}
         </div>
         
-        ${o.note ? `<div style="font-size:12px; color:var(--text2); margin-bottom:12px; padding:8px; background:rgba(0,0,0,0.2); border-radius:8px;">📝 Izoh: ${o.note}</div>` : ''}
+        ${o.note ? `<div style="font-size:12px; color:var(--text2); margin-bottom:12px; padding:8px; background:rgba(0,0,0,0.2); border-radius:8px;">📝 Izoh: ${escapeHTML(o.note)}</div>` : ''}
         
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-          <div style="font-size:12px; color:var(--text2)">To'lov usuli: <br><b style="color:white">${o.payment || 'Naqd'}</b></div>
+          <div style="font-size:12px; color:var(--text2)">To'lov usuli: <br><b style="color:white">${escapeHTML(o.payment || 'Naqd')}</b></div>
           <div class="order-total">${(Number(o.total) || 0).toLocaleString('ru-RU')} so'm</div>
         </div>
         
         <div style="display:flex; flex-direction:column; gap:8px;">
           <div style="display:flex; gap:8px;">
             ${mapBtn}
-            <button class="btn btn-primary" style="padding:10px; flex:1; font-size:13px; background:linear-gradient(135deg, #7c6af7, #ff9800);" onclick="sendOnMyWayNotification('${oId}')">
+            <button class="btn btn-primary" style="padding:10px; flex:1; font-size:13px; background:linear-gradient(135deg, #7c6af7, #ff9800);" data-oid="${oIdEsc}" onclick="sendOnMyWayNotification(this.dataset.oid)">
               📲 Yo'ldaman (~15 daq)
             </button>
           </div>
-          <button class="btn btn-success" style="padding:11px; width:100%;" onclick="markDelivered('${oId}')">✅ Topshirdim</button>
+          <button class="btn btn-success" style="padding:11px; width:100%;" data-oid="${oIdEsc}" onclick="markDelivered(this.dataset.oid)">✅ Topshirdim</button>
         </div>
       </div>
     `;
@@ -488,7 +532,7 @@ function renderOrders(customOrders, targetDate) {
 
 function openNavigator(e, lat, lng) {
   if (e && typeof e.preventDefault === 'function') {
-    // If mobile browser blocks custom scheme without user gesture, allow default
+    e.preventDefault();
   }
   const naviUrl = `yandexnavi://build_route_on_map?lat_to=${lat}&lon_to=${lng}`;
   const webUrl = `https://yandex.ru/maps/?rtext=~${lat},${lng}`;
@@ -570,15 +614,19 @@ function getCashReconciliation(targetDate) {
     const tDateStr = typeof targetDate === 'string' ? targetDate : getCourierLocalDateStr(targetDate);
     const source = (allCourierOrdersRaw && allCourierOrdersRaw.length) ? allCourierOrdersRaw : deliveredOrders;
     list = source.filter(o => {
+      if (!o || o.status === 'cancelled') return false;
       const isDone = !!(o.delivered || o.status === 'done');
       if (!isDone) return false;
       const dStr = o.deliveredAt ? getCourierLocalDateStr(o.deliveredAt) : getCourierLocalDateStr(o.date);
-      return dStr === tDateStr || getCourierLocalDateStr(o.date) === tDateStr;
+      return dStr === tDateStr;
     });
   }
   const count = list.length;
   const cashTotal = list
-    .filter(o => o.payment === 'Naqd' || o.payment === 'наличные' || !o.payment)
+    .filter(o => {
+      const p = String(o.payment || '').trim().toLowerCase();
+      return !p || p === 'naqd' || p === 'наличные';
+    })
     .reduce((sum, o) => sum + (Number(o.total) || 0), 0);
   const grandTotal = list.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
   return {
@@ -622,7 +670,7 @@ function renderCashReconciliation() {
         ${rec.orders.length === 0 ? '<div style="color:var(--text2)">Ushbu sanada yetkazilgan buyurtma yo\'q</div>' :
           rec.orders.map(o => `
             <div style="display:flex; justify-content:space-between; margin-bottom:6px; color:var(--text2)">
-              <span>#${String(o.id).slice(-4)} ${o.client || 'Mijoz'} (${o.payment || 'Naqd'})</span>
+              <span>#${escapeHTML(String(o.id || '').slice(-4))} ${escapeHTML(o.client || 'Mijoz')} (${escapeHTML(o.payment || 'Naqd')})</span>
               <b style="color:var(--text)">${(Number(o.total)||0).toLocaleString('ru-RU')} so'm</b>
             </div>
           `).join('')}
@@ -658,9 +706,11 @@ function markDelivered(id) {
 
 function showToast(msg, type='info') {
   const t = document.getElementById('toast');
+  if (!t) return;
   t.textContent = msg;
   t.className = 'toast ' + type + ' show';
-  setTimeout(() => { t.className = 'toast ' + type; }, 3000);
+  if (courierToastTimer) clearTimeout(courierToastTimer);
+  courierToastTimer = setTimeout(() => { t.className = 'toast ' + type; }, 3000);
 }
 
 function applySharedUiConfig(cfg, appName) {
@@ -668,9 +718,19 @@ function applySharedUiConfig(cfg, appName) {
   try { localStorage.setItem('teegu_ui_config', JSON.stringify(cfg)); } catch (e) {}
   const cssLines = [];
   const rootRules = [];
-  Object.entries(cfg.themeVars || {}).forEach(([k, v]) => {
+  const nextThemeVars = cfg.themeVars || {};
+  if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style && typeof document.documentElement.style.removeProperty === 'function') {
+    courierAppliedThemeVarKeys.forEach(oldKey => {
+      if (!(oldKey in nextThemeVars)) {
+        document.documentElement.style.removeProperty(oldKey);
+        courierAppliedThemeVarKeys.delete(oldKey);
+      }
+    });
+  }
+  Object.entries(nextThemeVars).forEach(([k, v]) => {
     if (/^--[a-zA-Z0-9-]+$/.test(k) && v) {
       rootRules.push(`${k}: ${v} !important;`);
+      courierAppliedThemeVarKeys.add(k);
       if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
         document.documentElement.style.setProperty(k, v);
       }
@@ -731,7 +791,3 @@ if (typeof window !== 'undefined') {
 }
 
 init();
-
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('../sw.js').catch(()=>{});
-}

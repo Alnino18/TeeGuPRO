@@ -228,29 +228,30 @@ function renderProducts() {
     const hasCustomPrice = currentClient?.customPrices?.[p.id] ? '<span style="color:var(--orange)">★</span>' : '';
     
     let qtyControls = '';
-    const isOutOfStock = p.stock !== undefined && p.stock !== '' && p.stock < (p.step || 0.5);
+    const isOutOfStock = p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock)) && Number(p.stock) < (p.step || 0.5);
+    const pIdAttr = escapeHTML(String(p.id)).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     
     if (isOutOfStock) {
       qtyControls = `<div style="padding:6px 16px; border-radius:12px; font-weight:800; background:var(--bg3); color:var(--text3); font-size:13px; text-align:center">${clientLang==='uz'?'Tugadi':'Нет в наличии'}</div>`;
     } else if (!qty) {
-      qtyControls = `<button class="btn btn-outline" style="padding:6px 16px; border-radius:12px; font-weight:800; background:var(--bg3); border:none; color:var(--accent); transition:transform 0.2s" onclick="changeQty('${p.id}', ${p.step || 0.5})">➕ ${t.add}</button>`;
+      qtyControls = `<button class="btn btn-outline" style="padding:6px 16px; border-radius:12px; font-weight:800; background:var(--bg3); border:none; color:var(--accent); transition:transform 0.2s" data-pid="${pIdAttr}" onclick="changeQty(this.dataset.pid, ${p.step || 0.5})">➕ ${t.add}</button>`;
     } else {
       qtyControls = `
         <div style="display:flex; align-items:center; justify-content:space-between; background:var(--bg); border-radius:12px; border:1px solid var(--border); padding:2px; min-width:90px;">
-          <button class="icon-btn" onclick="changeQty('${p.id}', ${-(p.step || 0.5)})" style="border:none; width:30px; height:30px; padding:0; display:flex; align-items:center; justify-content:center;">➖</button>
-          <span style="font-weight:800; font-size:15px; text-align:center" id="qty-${p.id}">${qty}</span>
-          <button class="icon-btn" onclick="changeQty('${p.id}', ${p.step || 0.5})" style="border:none; width:30px; height:30px; padding:0; display:flex; align-items:center; justify-content:center; color:var(--accent)">➕</button>
+          <button class="icon-btn" data-pid="${pIdAttr}" onclick="changeQty(this.dataset.pid, ${-(p.step || 0.5)})" style="border:none; width:30px; height:30px; padding:0; display:flex; align-items:center; justify-content:center;">➖</button>
+          <span style="font-weight:800; font-size:15px; text-align:center" id="qty-${pIdAttr}">${qty}</span>
+          <button class="icon-btn" data-pid="${pIdAttr}" onclick="changeQty(this.dataset.pid, ${p.step || 0.5})" style="border:none; width:30px; height:30px; padding:0; display:flex; align-items:center; justify-content:center; color:var(--accent)">➕</button>
         </div>
       `;
     }
 
     return `
-    <div class="product-card ${qty > 0 ? 'selected' : ''}" id="pc-${p.id}" style="padding:12px; display:flex; justify-content:space-between; align-items:center; background:var(--bg2); border-radius:16px; border:1px solid var(--border); box-shadow: 0 4px 12px rgba(0,0,0,0.02); transition:transform 0.2s; margin-bottom:10px;">
+    <div class="product-card ${qty > 0 ? 'selected' : ''}" id="pc-${pIdAttr}" style="padding:12px; display:flex; justify-content:space-between; align-items:center; background:var(--bg2); border-radius:16px; border:1px solid var(--border); box-shadow: 0 4px 12px rgba(0,0,0,0.02); transition:transform 0.2s; margin-bottom:10px;">
       <div style="display:flex; align-items:center; gap:12px;">
-        <div style="font-size:32px; background:var(--bg3); width:50px; height:50px; display:flex; align-items:center; justify-content:center; border-radius:14px; border:1px solid var(--border);">${p.emoji || '🍔'}</div>
+        <div style="font-size:32px; background:var(--bg3); width:50px; height:50px; display:flex; align-items:center; justify-content:center; border-radius:14px; border:1px solid var(--border);">${escapeHTML(p.emoji || '🍔')}</div>
         <div>
-          <div style="font-weight:700; font-size:15px; margin-bottom:4px; line-height:1.2;">${(clientLang === 'uz' && p.nameUz) ? p.nameUz : (p.name || '')} ${hasCustomPrice}</div>
-          <div style="color:var(--accent2); font-weight:900; font-size:14px;">${fmt(price)} <span style="font-size:11px; color:var(--text3); font-weight:600;">/ ${p.unit || 'кг'}</span></div>
+          <div style="font-weight:700; font-size:15px; margin-bottom:4px; line-height:1.2;">${escapeHTML((clientLang === 'uz' && p.nameUz) ? p.nameUz : (p.name || ''))} ${hasCustomPrice}</div>
+          <div style="color:var(--accent2); font-weight:900; font-size:14px;">${fmt(price)} <span style="font-size:11px; color:var(--text3); font-weight:600;">/ ${escapeHTML(p.unit || 'кг')}</span></div>
         </div>
       </div>
       <div>
@@ -262,7 +263,7 @@ function renderProducts() {
 }
 
 function changeQty(id, delta) {
-  const p = products.find(x => x.id === id);
+  const p = products.find(x => String(x.id) === String(id));
   const isUnit = p && p.unit === 'шт';
   let n = (cart[id] || 0) + delta;
   if(isUnit) n = Math.round(n);
@@ -284,11 +285,12 @@ function changeQty(id, delta) {
 function updateCart() {
   let total = 0;
   for(let id in cart) {
-    const p = products.find(x => x.id === id);
+    const p = products.find(x => String(x.id) === String(id));
     if(p) total += cart[id] * getPrice(p);
   }
+  const hasItems = Object.values(cart).some(q => Number(q) > 0);
   document.getElementById('cartTotal').innerText = fmt(total) + ' ' + t.sum;
-  document.getElementById('cartBar').style.display = total > 0 ? 'flex' : 'none';
+  document.getElementById('cartBar').style.display = hasItems ? 'flex' : 'none';
 }
 
 function placeOrder() {
@@ -361,6 +363,7 @@ async function submitOrder() {
       let updates = {};
       if(address !== currentClient.address) { currentClient.address = address; updates.address = address; }
       if(name !== currentClient.name) { currentClient.name = name; updates.name = name; }
+      if(phone && phone !== currentClient.phone) { currentClient.phone = phone; updates.phone = phone; }
       if(clientLat && clientLng) { 
         currentClient.lat = clientLat; currentClient.lng = clientLng; 
         updates.lat = clientLat; updates.lng = clientLng; 
@@ -383,7 +386,7 @@ async function submitOrder() {
   let total = 0;
   const items = [];
   for(let id in cart) {
-    const p = products.find(x => x.id === id);
+    const p = products.find(x => String(x.id) === String(id));
     if(p) {
       const price = getPrice(p);
       items.push({ id: p.id, name: p.name || '', nameUz: p.nameUz || p.name || '', emoji: p.emoji || '', qty: cart[id], price: price, unit: p.unit || 'кг' });
@@ -392,7 +395,8 @@ async function submitOrder() {
   }
 
   // Enforce active dynamic business rules before placing order
-  if ((paymentMethod === 'консигнация' || paymentMethod === 'Qarz') && currentClient && (!clientOrdersCache || !clientOrdersCache.length)) {
+  const isCreditMethod = ['консигнация', 'qarz', 'nasiya', 'долг'].includes(String(paymentMethod || '').trim().toLowerCase());
+  if (isCreditMethod && currentClient && (!clientOrdersCache || !clientOrdersCache.length)) {
     try {
       const oSnap = await db.collection('orders').where('clientId', '==', currentClient.id).get();
       if (oSnap && !oSnap.empty) clientOrdersCache = oSnap.docs.map(d => d.data());
@@ -421,7 +425,7 @@ async function submitOrder() {
     id: Date.now(),
     clientId: currentClient.id,
     client: currentClient.name || '',
-    phone: currentClient.phone || '',
+    phone: phone || currentClient.phone || '',
     address: address || '', 
     lat: clientLat || (currentClient && currentClient.lat) || null,
     lng: clientLng || (currentClient && currentClient.lng) || null,
@@ -433,7 +437,7 @@ async function submitOrder() {
     sentSheets: false,
     courier: '',
     partialPaid: 0,
-    debtPaid: paymentMethod !== 'консигнация' && paymentMethod !== 'Qarz',
+    debtPaid: !isCreditMethod,
     payment: paymentMethod,
     status: 'new',
     date: new Date().toISOString(),
@@ -444,12 +448,13 @@ async function submitOrder() {
   try {
     const batch = db.batch();
     
+    const pendingStockUpdates = [];
     order.items.forEach(i => {
-      const p = products.find(x => x.id === i.id);
+      const p = products.find(x => String(x.id) === String(i.id));
       if(p && p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock))) {
         const prodRef = db.collection('products').doc(String(p.id));
         const newVal = Math.round((Number(p.stock) - Number(i.qty)) * 100) / 100;
-        p.stock = newVal;
+        pendingStockUpdates.push({ p, newVal });
         const incVal = (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue && firebase.firestore.FieldValue.increment)
           ? firebase.firestore.FieldValue.increment(-i.qty)
           : newVal;
@@ -459,6 +464,7 @@ async function submitOrder() {
     
     batch.set(db.collection('orders').doc(String(order.id)), order);
     await batch.commit();
+    pendingStockUpdates.forEach(({ p, newVal }) => { p.stock = newVal; });
     
     try {
       const setSnap = await db.collection('settings').doc('main').get();
@@ -476,9 +482,9 @@ async function submitOrder() {
         
         // Also send warning if stock drops
         for (const i of order.items) {
-           const p = products.find(x => x.id === i.id);
+           const p = products.find(x => String(x.id) === String(i.id));
            const minSt = getClientProductMinStock(p);
-           if(p && p.stock !== undefined && p.stock !== '' && !isNaN(Number(p.stock)) && Number(p.stock) <= minSt) {
+           if(p && p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock)) && Number(p.stock) <= minSt) {
                const rem = Math.round(Number(p.stock) * 100) / 100;
                const warning = `⚠️ Diqqat! ${p.name} zaxirasi tugayapti. Qoldiq: ${rem} ${p.unit||'kg'}`;
                fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:tgChatId,text:warning})}).catch(()=>{});
@@ -573,11 +579,15 @@ window.switchClientTab = function(tab) {
 }
 
 let orderListener = null;
+let renderedOrdersMap = {};
 
 function fetchClientOrders() {
   const el = document.getElementById('clientOrdersList');
+  if(!currentClient) {
+    el.innerHTML = `<div style="text-align:center;padding:20px;color:var(--text3)">${t.noOrders}</div>`;
+    return;
+  }
   el.innerHTML = `<div style="text-align:center;padding:20px;color:var(--text3)">${t.loading}</div>`;
-  if(!currentClient) return;
   
   if(orderListener) orderListener(); // unsubscribe
   
@@ -593,12 +603,14 @@ function fetchClientOrders() {
         return;
       }
       
+      renderedOrdersMap = {};
       el.innerHTML = orders.map(o => {
-        const itemsStr = (o.items || []).map(i => `${i.emoji || '🥗'} ${i.qty}${i.unit||'кг'}`).join(', ');
+        const oIdStr = String(o.id ?? '');
+        const oIdAttr = escapeHTML(oIdStr).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        renderedOrdersMap[oIdStr] = o.items || [];
+        const itemsStr = (o.items || []).map(i => `${escapeHTML(i.emoji || '🥗')} ${i.qty}${escapeHTML(i.unit||'кг')}`).join(', ');
         const d = new Date(o.date);
         const dateStr = isNaN(d.getTime()) ? '—' : (d.toLocaleDateString('ru-RU', {day:'numeric',month:'short'}) + ' ' + d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}));
-        
-        const safeItems = JSON.stringify(o.items || []).replace(/'/g, "&apos;").replace(/"/g, "&quot;");
         
         const isActive = ['new', 'preparing', 'delivering'].includes(o.status);
         let statusHtml = '';
@@ -630,15 +642,16 @@ function fetchClientOrders() {
                <div style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border); text-align:center;">
                  <div style="font-size:12px; font-weight:600; color:var(--text2); margin-bottom:6px;">${t.ratePrompt}</div>
                  <div style="display:flex; justify-content:center; gap:8px;">
-                   ${[1,2,3,4,5].map(star => `<span style="font-size:24px; color:var(--text3); cursor:pointer" onclick="rateOrder(${o.id}, ${star})">⭐</span>`).join('')}
+                   ${[1,2,3,4,5].map(star => `<span style="font-size:24px; color:var(--text3); cursor:pointer" data-oid="${oIdAttr}" onclick="rateOrder(this.dataset.oid, ${star})">⭐</span>`).join('')}
                  </div>
                </div>
              `;
            } else if(o.status === 'done' && o.rating) {
+             const safeStars = Math.max(0, Math.min(5, Math.round(Number(o.rating) || 0)));
              ratingHtml = `
                <div style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border); text-align:center;">
                  <div style="display:flex; justify-content:center; gap:2px;">
-                   ${Array(o.rating).fill('<span style="font-size:16px;">⭐</span>').join('')}
+                   ${Array(safeStars).fill('<span style="font-size:16px;">⭐</span>').join('')}
                  </div>
                </div>
              `;
@@ -656,8 +669,8 @@ function fetchClientOrders() {
             </div>
             <div style="font-size:13px;color:var(--text);margin-bottom:12px; line-height:1.4;">${itemsStr}</div>
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <div style="font-weight:900;color:var(--accent2);font-size:16px;">${o.total.toLocaleString('ru-RU')} ${t.sum}</div>
-              <button class="btn-repeat" onclick="repeatOrder('${safeItems}')" style="width:auto; margin:0; padding:6px 14px;">🔄 ${t.repeat}</button>
+              <div style="font-weight:900;color:var(--accent2);font-size:16px;">${fmt(o.total || 0)} ${t.sum}</div>
+              <button class="btn-repeat" data-oid="${oIdAttr}" onclick="repeatOrderById(this.dataset.oid)" style="width:auto; margin:0; padding:6px 14px;">🔄 ${t.repeat}</button>
             </div>
           </div>
         `;
@@ -669,17 +682,23 @@ function fetchClientOrders() {
 }
 
 window.rateOrder = function(orderId, rating) {
-  if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
+  if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
   db.collection('orders').doc(String(orderId)).update({ rating: rating });
+}
+
+window.repeatOrderById = function(orderId) {
+  const items = renderedOrdersMap[String(orderId)] || [];
+  window.repeatOrder(JSON.stringify(items));
 }
 
 window.repeatOrder = function(itemsJson) {
   try {
-    const items = JSON.parse(itemsJson);
+    const items = typeof itemsJson === 'string' ? JSON.parse(itemsJson) : itemsJson;
     cart = {};
-    items.forEach(i => {
+    (Array.isArray(items) ? items : []).forEach(i => {
       const p = products.find(x => String(x.id) === String(i.id));
-      const hasStock = p && p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock));
+      if (!p) return;
+      const hasStock = p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock));
       if (hasStock && Number(p.stock) <= 0) {
         return; // out of stock
       }
@@ -688,7 +707,7 @@ window.repeatOrder = function(itemsJson) {
         q = Number(p.stock);
       }
       if (q > 0) {
-        cart[i.id] = q;
+        cart[p.id] = q;
       }
     });
     saveCartToStorage();
@@ -715,9 +734,12 @@ window.openClientMap = function() {
         controls: ['zoomControl', 'geolocationControl']
       });
       // Try to get user location
-      clientMapInstance.geolocation.get({ provider: 'browser', mapStateAutoApply: true }).then(function (result) {
-        clientMapInstance.setCenter(result.geoObjects.position, 16);
-      });
+      if (ymaps.geolocation) {
+        ymaps.geolocation.get({ provider: 'browser', mapStateAutoApply: true }).then(function (result) {
+          const pos = result?.geoObjects?.position || result?.geoObjects?.get?.(0)?.geometry?.getCoordinates?.();
+          if (pos && clientMapInstance) clientMapInstance.setCenter(pos, 16);
+        }, function () {});
+      }
     });
   }
 }
@@ -820,7 +842,11 @@ function getClientProductMinStock(p) {
     const gl = CLIENT_RULES.find(r => r && r.enabled && r.type === 'warehouse_low_alert_kg' && (!r.productId || r.productId === 'all'));
     if (gl && !isNaN(Number(gl.thresholdKg))) return Math.max(0, Number(gl.thresholdKg));
   }
-  return (p && p.minStock !== undefined && p.minStock !== '' && !isNaN(Number(p.minStock))) ? Number(p.minStock) : 5;
+  return (p && p.minStock !== undefined && p.minStock !== null && p.minStock !== '' && !isNaN(Number(p.minStock))) ? Number(p.minStock) : 5;
+}
+
+function isClientCreditPayment(p) {
+  return ['консигнация', 'qarz', 'nasiya', 'долг'].includes(String(p || '').trim().toLowerCase());
 }
 
 function evaluateClientOrderRules(opts = {}) {
@@ -828,7 +854,7 @@ function evaluateClientOrderRules(opts = {}) {
   const activeRules = (Array.isArray(rules) ? rules : []).filter(r => r && r.enabled);
   const errors = [];
   let largeOrderAlertKg = null;
-  const isCredit = payment === 'консигнация' || payment === 'Qarz';
+  const isCredit = isClientCreditPayment(payment);
   const totalQty = items.reduce((s, i) => s + (Number(i.qty) || 0), 0);
   const totalKg = items.filter(i => !i.unit || !['шт', 'sht', 'dona', 'ta'].includes(String(i.unit).toLowerCase()))
     .reduce((s, i) => s + (Number(i.qty) || 0), 0) || totalQty;
@@ -839,7 +865,7 @@ function evaluateClientOrderRules(opts = {}) {
   (orders || []).forEach(o => {
     if (!o || o.status === 'cancelled' || o.debtPaid) return;
     if (clientId && String(o.clientId) !== String(clientId)) return;
-    if (o.payment !== 'консигнация' && o.payment !== 'Qarz') return;
+    if (!isClientCreditPayment(o.payment)) return;
     const rem = Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0));
     if (rem > 0) {
       unpaidTotal += rem;

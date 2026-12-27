@@ -41,6 +41,9 @@ function parseFirestoreDoc(doc) {
   for (const [k, v] of Object.entries(doc.fields || {})) {
     obj[k] = parseFirestoreValue(v);
   }
+  if (obj.id === undefined && doc && typeof doc.name === 'string') {
+    obj.id = doc.name.split('/').pop();
+  }
   return obj;
 }
 
@@ -58,15 +61,15 @@ function escapeHTML(str) {
 
 function getTashkentReportDate(d = new Date()) {
   const dateObj = new Date(d);
-  const tashkentHourStr = dateObj.toLocaleTimeString('en-US', { timeZone: 'Asia/Tashkent', hour12: false, hour: '2-digit' });
-  const tashkentHour = parseInt(tashkentHourStr, 10);
-  const tDate = new Date(dateObj.toLocaleString('en-US', { timeZone: 'Asia/Tashkent' }));
-  if (tashkentHour < 6) {
-    tDate.setDate(tDate.getDate() - 1);
+  // Asia/Tashkent is permanently UTC+5 (no DST)
+  const tMs = dateObj.getTime() + 5 * 3600000;
+  const tDate = new Date(tMs);
+  if (tDate.getUTCHours() < 6) {
+    tDate.setUTCDate(tDate.getUTCDate() - 1);
   }
-  const y = tDate.getFullYear();
-  const m = String(tDate.getMonth() + 1).padStart(2, '0');
-  const day = String(tDate.getDate()).padStart(2, '0');
+  const y = tDate.getUTCFullYear();
+  const m = String(tDate.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(tDate.getUTCDate()).padStart(2, '0');
   return y + '-' + m + '-' + day;
 }
 
@@ -109,28 +112,43 @@ function getItemProfit(item, prodFallback) {
   return 0;
 }
 
+function getPaymentEntryDateKey(paidDate, isoDate) {
+  if (paidDate && /^\d{4}-\d{2}-\d{2}$/.test(String(paidDate).trim())) {
+    return String(paidDate).trim();
+  }
+  return isoDate ? getTashkentDateString(isoDate) : '';
+}
+
 function getDebtRepaymentsOnDate(orders = [], targetDateStr) {
   let collected = 0;
   (orders || []).forEach(o => {
     if (!o || o.status === 'cancelled') return;
     if (!isConsignmentPayment(o.payment)) return;
 
+    const hasHistoryArray = Array.isArray(o.paymentHistory) && o.paymentHistory.length > 0;
     let hasHistoryOnDate = false;
-    if (Array.isArray(o.paymentHistory) && o.paymentHistory.length > 0) {
+    if (hasHistoryArray) {
       o.paymentHistory.forEach(entry => {
-        if (entry && entry.date && getTashkentDateString(entry.date) === targetDateStr) {
+        if (!entry) return;
+        const entryDateStr = getPaymentEntryDateKey(entry.paidDate, entry.date);
+        if (entryDateStr && entryDateStr === targetDateStr) {
           collected += (Number(entry.amount) || 0);
           hasHistoryOnDate = true;
         }
       });
     }
 
-    if (!hasHistoryOnDate && o.debtPaid && o.debtPaidAt && getTashkentDateString(o.debtPaidAt) === targetDateStr) {
-      const alreadyPaid = Array.isArray(o.paymentHistory)
-        ? o.paymentHistory.reduce((s, h) => s + (Number(h.amount) || 0), 0)
-        : (Number(o.partialPaid) || 0);
-      const remaining = Math.max(0, (Number(o.total) || 0) - alreadyPaid);
-      collected += (remaining > 0 ? remaining : (Number(o.total) || 0));
+    const paidDateKey = getPaymentEntryDateKey(o.debtPaidDate, o.debtPaidAt);
+    if (!hasHistoryOnDate && o.debtPaid && paidDateKey && paidDateKey === targetDateStr) {
+      if (hasHistoryArray) {
+        const alreadyPaid = o.paymentHistory.reduce((s, h) => s + (Number(h && h.amount) || 0), 0);
+        const remaining = Math.max(0, (Number(o.total) || 0) - alreadyPaid);
+        collected += remaining;
+      } else {
+        const alreadyPaid = Number(o.partialPaid) || 0;
+        const remaining = Math.max(0, (Number(o.total) || 0) - alreadyPaid);
+        collected += (remaining > 0 ? remaining : (Number(o.total) || 0));
+      }
     }
   });
   return collected;
@@ -168,7 +186,7 @@ function calculateDailyReportMetrics(orders = [], products = [], todayStr = getT
     if (!o || o.status === 'cancelled') return false;
     return isConsignmentPayment(o.payment) && !o.debtPaid;
   });
-  const totalDebt = debts.reduce((sum, o) => sum + (Number(o.total) || 0) - (Number(o.partialPaid) || 0), 0);
+  const totalDebt = debts.reduce((sum, o) => sum + Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0)), 0);
 
   return {
     todayOrders,
@@ -209,11 +227,16 @@ async function main() {
     console.warn('Sozlamalar standart qiymatlar bilan ishlatiladi:', err.message);
   }
 
-  // 2. Mahsulotlarni olish
+  // 2. Mahsulotlarni olish (paginatsiya bilan)
   let products = [];
   try {
-    const pData = await fetchJson(`${BASE_FIRESTORE_URL}/products`);
-    products = (pData.documents || []).map(parseFirestoreDoc);
+    let prodPageToken = '';
+    do {
+      const pUrl = `${BASE_FIRESTORE_URL}/products?pageSize=300${prodPageToken ? '&pageToken=' + encodeURIComponent(prodPageToken) : ''}`;
+      const pData = await fetchJson(pUrl);
+      products.push(...(pData.documents || []).map(parseFirestoreDoc));
+      prodPageToken = pData.nextPageToken || '';
+    } while (prodPageToken);
   } catch (err) {
     console.warn('Mahsulotlarni olishda xatolik:', err.message);
   }
@@ -222,11 +245,11 @@ async function main() {
   const orders = [];
   let pageToken = '';
   do {
-    const url = `${BASE_FIRESTORE_URL}/orders?pageSize=300${pageToken ? '&pageToken=' + pageToken : ''}`;
+    const url = `${BASE_FIRESTORE_URL}/orders?pageSize=300${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`;
     const oData = await fetchJson(url);
     const docs = oData.documents || [];
     orders.push(...docs.map(parseFirestoreDoc));
-    pageToken = oData.nextPageToken;
+    pageToken = oData.nextPageToken || '';
   } while (pageToken);
 
   console.log(`Jami buyurtmalar: ${orders.length}, mahsulotlar: ${products.length}`);
@@ -255,8 +278,8 @@ async function main() {
   products.forEach(p => { prodTotals[p.id] = 0; });
   todayOrders.forEach(o => {
     (o.items || []).forEach(i => {
-      if (prodTotals[i.id] !== undefined) {
-        prodTotals[i.id] += (i.qty || 0);
+      if (i && prodTotals[i.id] !== undefined) {
+        prodTotals[i.id] = Math.round((prodTotals[i.id] + (Number(i.qty) || 0)) * 100) / 100;
       }
     });
   });
@@ -313,13 +336,18 @@ async function main() {
       const soldSummary = prodLines.map(l => l.replace(/<[^>]*>/g, '').trim()).join(', ');
       const aiPrompt = `Siz TeeGu.PRO salat biznesi AI maslahatchisisiz. Bugungi natijalar: Jami buyurtmalar: ${todayOrders.length} ta, Kelib tushgan tushum: ${fmt(totalRealizedRev)} so'm (Naqd/Klik: ${fmt(todayCashRev)} so'm, Undirilgan qarzlar: ${fmt(debtsCollectedToday)} so'm), Bugun konsignatsiyaga berildi: ${fmt(consignmentGivenToday)} so'm, Sotilgan: ${soldSummary || 'mahsulot sotilmadi'}, Umumiy qarzlar: ${fmt(totalDebt)} so'm. Shu ma'lumotlar asosida biznes egasi uchun 2-3 jumlada qisqa, professional xulosa va ertangi kun uchun amaliy maslahat yozing (o'zbek tilida).`;
       
-      const aiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${geminiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ parts: [{ text: aiPrompt }] }] })
-      });
-      const aiData = await aiRes.json();
-      const aiText = aiData?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      let aiText = '';
+      for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+        const aiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: aiPrompt }] }] })
+        });
+        if (!aiRes.ok) continue;
+        const aiData = await aiRes.json();
+        aiText = aiData?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+        if (aiText) break;
+      }
       if (aiText) {
         lines.push('', '✨ <b>AI Tahlil va Maslahat:</b>', escapeHTML(aiText));
       }
@@ -354,7 +382,7 @@ async function main() {
   if (tgResult.ok) {
     console.log('✅ Kunlik hisobot Telegramga muvaffaqiyatli yuborildi!');
     try {
-      await fetch(BASE_FIRESTORE_URL + "/settings/main?updateMask.fieldPaths=lastAutoSummaryDate", {
+      const patchRes = await fetch(BASE_FIRESTORE_URL + "/settings/main?updateMask.fieldPaths=lastAutoSummaryDate", {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -363,6 +391,7 @@ async function main() {
           }
         })
       });
+      if (!patchRes.ok) throw new Error(`HTTP ${patchRes.status}`);
       console.log("📌 Firestore sozlamalariga yozildi: lastAutoSummaryDate = " + todayStr);
     } catch(saveErr) {
       console.warn('lastAutoSummaryDate ni saqlashda xatolik:', saveErr.message);

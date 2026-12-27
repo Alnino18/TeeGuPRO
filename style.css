@@ -205,7 +205,7 @@
   .modal-title{font-weight:800;font-size:18px;margin-bottom:16px;}
 
   /* TOAST */
-  .toast{position:fixed;top:78px;left:50%;transform:translateX(-50%) translateY(-20px);background:var(--bg3);border:1px solid var(--border);border-radius:var(--r);padding:10px 18px;font-size:14px;font-weight:600;z-index:999;opacity:0;transition:all .3s;white-space:nowrap;max-width:90vw;}
+  .toast{position:fixed;top:78px;left:50%;transform:translateX(-50%) translateY(-20px);background:var(--bg3);border:1px solid var(--border);border-radius:var(--r);padding:10px 18px;font-size:14px;font-weight:600;z-index:999;opacity:0;transition:all .3s;white-space:normal;text-align:center;overflow-wrap:break-word;max-width:90vw;pointer-events:none;}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
   .toast.success{border-color:var(--green);color:var(--green);}
   .toast.error{border-color:var(--danger);color:var(--danger);}
@@ -241,9 +241,9 @@
   /* PRINT STYLES */
   @media print {
     body{background:#fff!important;color:#000!important;}
-    .header,.tabs,.page:not(.active),.modal-overlay,.toast{display:none!important;}
+    .header,.tabs,.page,.modal-overlay,.toast{display:none!important;}
     #page-new-order,#page-orders,#page-debts,#page-clients,#page-stats,#page-settings,#page-delivery,#page-warehouse,#page-products,#page-ai,#page-map{display:none!important;}
-    #print-area{display:block!important;}
+    #print-area{display:block!important;visibility:visible!important;}
     .no-print{display:none!important;}
   }
   #print-area{display:none;}
@@ -254,8 +254,9 @@
 @media print {
   body * { visibility: hidden; }
   body { background: white; margin: 0; padding: 0; }
-  #print-area { display: block !important; position: absolute; left: 0; top: 0; width: 100%; }
+  #print-area { display: block !important; visibility: visible !important; position: absolute; left: 0; top: 0; width: 100%; }
   #print-area * { visibility: visible; color: black !important; text-shadow: none !important; }
+  #print-area .label-badge { color: #fff !important; background: #000 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .tabs, .header { display: none !important; }
 }
 
@@ -597,6 +598,11 @@
   border-color: var(--danger);
   color: #fff;
   animation: pulseMic 1.2s infinite;
+}
+@keyframes pulseMic {
+  0% { box-shadow: 0 0 0 0 rgba(255, 75, 75, 0.7); }
+  70% { box-shadow: 0 0 0 10px rgba(255, 75, 75, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 75, 75, 0); }
 }
 .drive-parsed-box {
   margin-top: 10px;

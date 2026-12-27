@@ -1362,20 +1362,43 @@ try {
   };
   const makeDocs = arr => (arr || []).map(item => ({ id: String(item.id || ''), data: () => JSON.parse(JSON.stringify(item)) }));
 
+  const makeQueryObj = (coll, filters = []) => {
+    const queryObj = {
+      where: (field, op, val) => makeQueryObj(coll, [...filters, { field, op, val }]),
+      orderBy: () => queryObj,
+      limit: () => queryObj,
+      onSnapshot: cb => {
+        if (typeof cb === 'function') {
+          if (coll === 'settings') return () => {};
+          let list = (mockSnapData[coll] || []).slice();
+          filters.forEach(({ field, op, val }) => {
+            if (op === '==') list = list.filter(x => x && x[field] === val);
+            else if (op === '>=') list = list.filter(x => x && x[field] >= val);
+          });
+          cb({ empty: list.length === 0, docs: makeDocs(list) });
+        }
+        return () => {};
+      },
+      get: () => {
+        let list = (mockSnapData[coll] || []).slice();
+        filters.forEach(({ field, op, val }) => {
+          if (op === '==') list = list.filter(x => x && x[field] === val);
+          else if (op === '>=') list = list.filter(x => x && x[field] >= val);
+        });
+        return Promise.resolve({ empty: list.length === 0, docs: makeDocs(list) });
+      }
+    };
+    return queryObj;
+  };
   const baseFirestore = loggedEnv.firebase.firestore();
   loggedEnv.firebase.firestore = Object.assign(() => ({
     ...baseFirestore,
     collection: coll => {
       const c = baseFirestore.collection(coll);
+      const q = makeQueryObj(coll);
       return {
         ...c,
-        onSnapshot: cb => {
-          if (typeof cb === 'function') {
-            if (coll === 'settings') return;
-            const list = mockSnapData[coll] || [];
-            cb({ empty: list.length === 0, docs: makeDocs(list) });
-          }
-        },
+        ...q,
         doc: docId => ({
           ...c.doc(docId),
           onSnapshot: cb => {
@@ -1816,7 +1839,7 @@ try {
   // 14G. Service Worker Cache IgnoreSearch & Filter
   const swCodeStr = fs.readFileSync('sw.js', 'utf8');
   assert(
-    (/CACHE\s*=\s*'salat-v2[6-9]'/.test(swCodeStr) || swCodeStr.includes("CACHE = 'salat-v26'") || swCodeStr.includes("CACHE = 'salat-v27'")) &&
+    (/CACHE\s*=\s*'salat-v(?:2[6-9]|[3-9]\d)'/.test(swCodeStr) || swCodeStr.includes("CACHE = 'salat-v26'") || swCodeStr.includes("CACHE = 'salat-v27'")) &&
     swCodeStr.includes('ignoreSearch: true') &&
     swCodeStr.includes("request.method !== 'GET'"),
     'sw.js bumped to salat-v26/v27, added { ignoreSearch: true } and filtered non-GET requests'
@@ -2034,11 +2057,82 @@ try {
   assert(
     dtFullOrd &&
     dtFullOrd.debtPaid === true &&
+    dtFullOrd.partialPaid === 100000 &&
     dtFullOrd.debtPaidDate === '2026-12-22' &&
     Array.isArray(dtFullOrd.paymentHistory) &&
     dtFullOrd.paymentHistory.some(h => h.paidDate === '2026-12-22' && h.method === 'qarz_tolash') &&
     historyHtmlAfterFull.includes('22.12.2026'),
-    'confirmFullDebtPay records custom debtPaidDate (2026-12-22) and displays 22.12.2026 in payment history'
+    'confirmFullDebtPay records custom debtPaidDate (2026-12-22), sets partialPaid=total, and displays 22.12.2026 in payment history'
+  );
+
+  // 15F. Backdated payment (2026-12-24) counts ONLY on 2026-12-24, NOT on 2026-12-27; daily report paidDate + midnight fix
+  runAdmin(`
+    state.orders.push({
+      id: 'ord_24_vs_27',
+      clientId: 'cl_24_test',
+      client: '24 Sana Kafe',
+      date: '2026-12-10T10:00:00Z',
+      total: 80000,
+      partialPaid: 0,
+      debtPaid: false,
+      payment: 'консигнация',
+      status: 'delivering'
+    });
+    markDebtPaid('cl_24_test', '2026-12-24', true);
+    globalThis.__b24 = getDailyCashBreakdown(state.orders.filter(o => o.id === 'ord_24_vs_27'), '2026-12-24');
+    globalThis.__b27 = getDailyCashBreakdown(state.orders.filter(o => o.id === 'ord_24_vs_27'), '2026-12-27');
+  `);
+  assert(
+    adminEnv.__b24.repaidDebtRev === 80000 && adminEnv.__b27.repaidDebtRev === 0,
+    'Backdated debt payment (2026-12-24) counts in 2026-12-24 Dashboard breakdown and NOT in 2026-12-27'
+  );
+
+  const reportPaidOrders = [{
+    id: 'r_dup',
+    date: '2026-12-10T10:00:00Z',
+    total: 100000,
+    partialPaid: 100000,
+    debtPaid: true,
+    debtPaidAt: '2026-12-24T07:00:00Z',
+    debtPaidDate: '2026-12-24',
+    payment: 'консигнация',
+    status: 'done',
+    paymentHistory: [{ amount: 100000, date: '2026-12-20T07:00:00Z', paidDate: '2026-12-20', method: 'qarz_tolash' }]
+  }];
+  assert(
+    reportModule.getDebtRepaymentsOnDate(reportPaidOrders, '2026-12-20') === 100000 &&
+    reportModule.getDebtRepaymentsOnDate(reportPaidOrders, '2026-12-24') === 0 &&
+    reportModule.getTashkentReportDate(new Date('2026-12-26T19:30:00Z')) === '2026-12-26',
+    'send-daily-report.js respects paidDate, avoids double-counting full paymentHistory, and handles 00:30 Tashkent midnight'
+  );
+
+  // 15G. saveEditOrder preserves debtPaid=true on already-paid consignment order
+  runAdmin(`
+    const paidCons = {
+      id: 'ord_paid_cons_edit',
+      clientId: 'cl_24_test',
+      client: '24 Sana Kafe',
+      date: '2026-12-10T10:00:00Z',
+      items: [{ id: 'funchoza', qty: 2, price: 25000, name: 'Фунчоза', unit: 'kg' }],
+      total: 50000,
+      partialPaid: 50000,
+      debtPaid: true,
+      debtPaidDate: '2026-12-24',
+      payment: 'консигнация',
+      status: 'done'
+    };
+    state.orders.push(paidCons);
+    editingOrderId = 'ord_paid_cons_edit';
+    if (document.getElementById('editOrderPayment')) document.getElementById('editOrderPayment').value = 'консигнация';
+    if (document.getElementById('editOrderNote')) document.getElementById('editOrderNote').value = 'updated note';
+    if (document.getElementById('editOrderCourier')) document.getElementById('editOrderCourier').value = '';
+    document.getElementById('eqty-funchoza').textContent = '2';
+    saveEditOrder();
+    globalThis.__editedPaidCons = state.orders.find(o => o.id === 'ord_paid_cons_edit');
+  `);
+  assert(
+    adminEnv.__editedPaidCons && adminEnv.__editedPaidCons.debtPaid === true,
+    'saveEditOrder preserves debtPaid=true when editing an already-paid consignment order'
   );
 } catch (e) {
   assert(false, 'Cash-Basis consignment accounting suite 15 failed', e.stack);
@@ -2121,7 +2215,7 @@ try {
   // 16G. Service Worker sw.js v27: CDN caching, runtime caching and navigation fallback
   const swCodeStr = fs.readFileSync('sw.js', 'utf8');
   assert(
-    (/CACHE\s*=\s*'salat-v2[7-9]'/.test(swCodeStr) || swCodeStr.includes("CACHE = 'salat-v27'") || swCodeStr.includes("CACHE = 'salat-v28'") || swCodeStr.includes("CACHE = 'salat-v29'")) &&
+    (/CACHE\s*=\s*'salat-v(?:2[7-9]|[3-9]\d)'/.test(swCodeStr) || swCodeStr.includes("CACHE = 'salat-v27'") || swCodeStr.includes("CACHE = 'salat-v28'") || swCodeStr.includes("CACHE = 'salat-v29'")) &&
     swCodeStr.includes('CDN_ASSETS') &&
     swCodeStr.includes('firebase-app-compat.js') &&
     swCodeStr.includes('getNavigationFallback') &&

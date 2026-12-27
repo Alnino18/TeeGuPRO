@@ -58,20 +58,25 @@ function getDailyCashBreakdown(ordersList, targetDate = new Date()) {
   let repaidDebtRev = 0;
   allOrders.forEach(o => {
     if (!o || o.status === 'cancelled') return;
+    if (!isConsignmentPayment(o.payment)) return;
     if (Array.isArray(o.paymentHistory) && o.paymentHistory.length) {
       o.paymentHistory.forEach(h => {
-        if (!h || !h.date) return;
-        const hd = new Date(h.date);
-        if (!isNaN(hd.getTime()) && hd.toDateString() === targetDayStr) {
+        if (!h) return;
+        const hd = (h.paidDate && /^\d{4}-\d{2}-\d{2}$/.test(String(h.paidDate).trim()))
+          ? parseLocalDate(h.paidDate)
+          : (h.date ? new Date(h.date) : null);
+        if (hd && !isNaN(hd.getTime()) && hd.toDateString() === targetDayStr) {
           repaidDebtRev += (Number(h.amount) || 0);
         }
       });
-    } else if (o.debtPaid && o.debtPaidAt) {
-      const pd = new Date(o.debtPaidAt);
+    } else if (o.debtPaid && (o.debtPaidDate || o.debtPaidAt)) {
+      const pd = (o.debtPaidDate && /^\d{4}-\d{2}-\d{2}$/.test(String(o.debtPaidDate).trim()))
+        ? parseLocalDate(o.debtPaidDate)
+        : new Date(o.debtPaidAt);
       if (!isNaN(pd.getTime()) && pd.toDateString() === targetDayStr) {
         repaidDebtRev += Math.max(0, (Number(o.total) || 0));
       }
-    } else if (o.debtPaid && isConsignmentPayment(o.payment) && o.date) {
+    } else if (o.debtPaid && o.date) {
       const od = new Date(o.date);
       if (!isNaN(od.getTime()) && od.toDateString() === targetDayStr) {
         repaidDebtRev += Math.max(0, (Number(o.total) || 0));
@@ -389,7 +394,7 @@ function renderAuthRoles() {
       <span>${safeEmail}</span>
       <div style="display:flex;align-items:center;gap:6px;">
         <span style="font-size:11px;font-weight:700;color:${badgeColor};text-transform:uppercase;">${escapeHTML(role)}</span>
-        <button class="btn btn-outline btn-sm" onclick="removeAuthRole('${safeEmail.replace(/'/g, "\\'")}')">🗑</button>
+        <button class="btn btn-outline btn-sm" data-email="${escapeAttr(email)}" onclick="removeAuthRole(this.dataset.email)">🗑</button>
       </div>
     </div>`;
   }).join('');
@@ -417,7 +422,7 @@ async function removeAuthRole(email) {
   if (!requireAdminRole()) return;
   if (!state.settings.authRoles) return;
   delete state.settings.authRoles[email];
-  await db.collection('settings').doc('main').set({ authRoles: state.settings.authRoles }, { merge: true });
+  await db.collection('settings').doc('main').set({ authRoles: state.settings.authRoles }, { mergeFields: ['authRoles'] });
   renderAuthRoles();
   showToast('🗑 Rol o\'chirildi', 'info');
 }
@@ -460,6 +465,7 @@ let theme=localStorage.getItem('theme')||'dark';
 let chartPeriod='week';
 let partialClientId=null;
 let fullPayClientId=null;
+let isOrdersLoaded = false;
 let editingClientId=null;
 let editingOrderId=null;
 let warehouseFilterStatus='all';
@@ -516,6 +522,9 @@ loadCachedState();
 let realtimeListenersStarted = false;
 let ordersWindowDays = 30;
 let ordersUnsubscribe = null;
+let unpaidOrdersUnsubscribe = null;
+let windowedOrdersCache = [];
+let unpaidDebtOrdersCache = [];
 
 function updateOrdersWindowUI() {
   document.querySelectorAll('.orders-win-pill').forEach(btn => {
@@ -546,10 +555,36 @@ function loadMoreOrdersWindow(extraDays = 30) {
   setOrdersWindowDays(Number(ordersWindowDays) + (Number(extraDays) || 30));
 }
 
+function syncMergedOrders() {
+  const byId = new Map();
+  (unpaidDebtOrdersCache || []).forEach(o => {
+    if (o && o.id !== undefined && o.id !== null) byId.set(String(o.id), o);
+  });
+  (windowedOrdersCache || []).forEach(o => {
+    if (o && o.id !== undefined && o.id !== null) byId.set(String(o.id), o);
+  });
+  state.orders = Array.from(byId.values()).sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+  try { localStorage.setItem('teegu_cached_orders', JSON.stringify(state.orders)); } catch(e) {}
+  try { renderOrdersList(); } catch(e) { console.error("renderOrdersList error:", e); }
+  try { renderClientsList(); } catch(e) { console.error("renderClientsList error:", e); }
+  try { renderStats(); } catch(e) { console.error("renderStats error:", e); }
+  try { renderDebts(); } catch(e) { console.error("renderDebts error:", e); }
+  try { renderDelivery(); } catch(e) { console.error("renderDelivery error:", e); }
+  try { renderWarehouse(); } catch(e) {}
+  try { renderFavorites(); } catch(e) { console.error("renderFavorites error:", e); }
+  try { renderDashboard(); } catch(e) { console.error("renderDashboard error:", e); }
+  try { updateBadges(); } catch(e) { console.error("updateBadges error:", e); }
+  try { if (typeof checkAutoDailySummary === 'function') checkAutoDailySummary(); } catch(e) {}
+}
+
 function attachOrdersListener() {
   if (typeof ordersUnsubscribe === 'function') {
     try { ordersUnsubscribe(); } catch (e) {}
     ordersUnsubscribe = null;
+  }
+  if (typeof unpaidOrdersUnsubscribe === 'function') {
+    try { unpaidOrdersUnsubscribe(); } catch (e) {}
+    unpaidOrdersUnsubscribe = null;
   }
   updateOrdersWindowUI();
 
@@ -557,28 +592,32 @@ function attachOrdersListener() {
   if (ordersWindowDays !== 'all') {
     const cutoffIso = new Date(Date.now() - Number(ordersWindowDays) * 86400000).toISOString();
     query = query.where('date', '>=', cutoffIso).orderBy('date', 'desc');
+    try {
+      const unpaidQuery = db.collection('orders').where('debtPaid', '==', false);
+      if (unpaidQuery && typeof unpaidQuery.onSnapshot === 'function') {
+        unpaidOrdersUnsubscribe = unpaidQuery.onSnapshot(snap => {
+          unpaidDebtOrdersCache = (snap.docs || []).map(d => {
+            const data = d.data();
+            if (!data.id) data.id = d.id;
+            return data;
+          });
+          if (isOrdersLoaded) syncMergedOrders();
+        }, err => console.warn('unpaid orders snapshot warn:', err));
+      }
+    } catch (e) {}
   } else {
+    unpaidDebtOrdersCache = [];
     query = query.orderBy('date', 'desc');
   }
 
   ordersUnsubscribe = query.onSnapshot(snap => {
     isOrdersLoaded = true;
-    state.orders = snap.docs.map(d => {
+    windowedOrdersCache = (snap.docs || []).map(d => {
       const data = d.data();
       if (!data.id) data.id = d.id;
       return data;
-    }).sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
-    try { localStorage.setItem('teegu_cached_orders', JSON.stringify(state.orders)); } catch(e) {}
-    try { renderOrdersList(); } catch(e) { console.error("renderOrdersList error:", e); }
-    try { renderClientsList(); } catch(e) { console.error("renderClientsList error:", e); }
-    try { renderStats(); } catch(e) { console.error("renderStats error:", e); }
-    try { renderDebts(); } catch(e) { console.error("renderDebts error:", e); }
-    try { renderDelivery(); } catch(e) { console.error("renderDelivery error:", e); }
-    try { renderWarehouse(); } catch(e) {}
-    try { renderFavorites(); } catch(e) { console.error("renderFavorites error:", e); }
-    try { renderDashboard(); } catch(e) { console.error("renderDashboard error:", e); }
-    try { updateBadges(); } catch(e) { console.error("updateBadges error:", e); }
-    try { if (typeof checkAutoDailySummary === 'function') checkAutoDailySummary(); } catch(e) {}
+    });
+    syncMergedOrders();
   }, err => console.warn('orders snapshot warn:', err));
 }
 
@@ -633,6 +672,9 @@ function startRealtimeListeners() {
         if (Array.isArray(state.settings.businessRules) && typeof syncBusinessRulesFromRemote === 'function') {
           syncBusinessRulesFromRemote(state.settings.businessRules);
         }
+        if (Array.isArray(state.settings.warehouseLogs) && typeof syncWarehouseLogsFromRemote === 'function') {
+          syncWarehouseLogsFromRemote(state.settings.warehouseLogs);
+        }
         if (typeof renderWarehouseLogs === 'function') renderWarehouseLogs();
       } catch(e) { console.warn("Remote settings sync warning:", e); }
     }
@@ -653,7 +695,6 @@ function startRealtimeListeners() {
     try { renderTemplates(); } catch(e) {}
   });
 }
-let isOrdersLoaded = false;
 
 function saveProducts() {
   const batch = db.batch();
@@ -780,14 +821,15 @@ function renderTemplates(){
   if(!state.templates.length){el.innerHTML=`<div style="color:var(--text3);font-size:13px;padding:8px 0">${lang==='uz'?'Shablon yo\'q':'Нет шаблонов'}</div>`;return;}
   el.innerHTML=state.templates.map(t=>{
     const c=state.clients.find(x=>x.id==t.clientId);
-    const items=t.items.map(i=>{const p=PRODUCTS.find(x=>x.id===i.id);return p?`${p.emoji}${i.qty}${p.unit||'кг'}`:null;}).filter(Boolean).join(' ');
+    const items=(t.items||[]).map(i=>{const p=PRODUCTS.find(x=>x.id===i.id);return p?`${p.emoji||'🥗'}${i.qty}${escapeHTML(p.unit||'кг')}`:null;}).filter(Boolean).join(' ');
+    const safeTid = escapeAttr(String(t.id ?? ''));
     return`<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
       <div style="flex:1;min-width:0">
-        <div style="font-weight:700;font-size:14px">${t.name}</div>
-        <div style="font-size:12px;color:var(--text2)">${c?c.name:''} · ${items}</div>
+        <div style="font-weight:700;font-size:14px">${escapeHTML(t.name||'')}</div>
+        <div style="font-size:12px;color:var(--text2)">${c?escapeHTML(c.name||''):''} · ${items}</div>
       </div>
-      <button onclick="applyTemplate(${t.id})" style="background:rgba(86,212,160,.15);border:1px solid var(--green);color:var(--green);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:12px;font-weight:700">✅</button>
-      <button onclick="deleteTemplate(${t.id})" style="background:rgba(247,90,90,.12);border:1px solid rgba(247,90,90,.3);color:var(--danger);border-radius:8px;padding:6px 10px;cursor:pointer;font-size:13px">🗑</button>
+      <button data-tid="${safeTid}" onclick="applyTemplate(this.dataset.tid)" style="background:rgba(86,212,160,.15);border:1px solid var(--green);color:var(--green);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:12px;font-weight:700">✅</button>
+      <button data-tid="${safeTid}" onclick="deleteTemplate(this.dataset.tid)" style="background:rgba(247,90,90,.12);border:1px solid rgba(247,90,90,.3);color:var(--danger);border-radius:8px;padding:6px 10px;cursor:pointer;font-size:13px">🗑</button>
     </div>`;
   }).join('');
 }
@@ -807,6 +849,7 @@ function applyTemplate(id){
   showToast('⭐ '+(lang==='uz'?'Shablon qo\'llandi':'Шаблон применён'),'info');
 }
 function deleteTemplate(id){
+  if (!requireAdminRole()) return;
   state.templates=state.templates.filter(x=>x.id!=id);
   db.collection('templates').doc(String(id)).delete();
   renderTemplates();
@@ -845,9 +888,19 @@ function renderFavorites(){
   const wrap=document.getElementById('favStrip');
   if(!top.length){wrap.style.display='none';return;}
   wrap.style.display='block';
-  strip.innerHTML=top.map(c=>`<div class="fav-chip" onclick="quickOrderSelect('${c.id}')"><div class="fav-avatar">${c.name.charAt(0).toUpperCase()}</div><div class="fav-name">${c.name.split(' ')[0]}</div></div>`).join('');
+  strip.innerHTML=top.map(c=>{
+    const safeName = String(c.name || '?');
+    const safeCid = escapeAttr(String(c.id ?? ''));
+    return `<div class="fav-chip" data-cid="${safeCid}" onclick="quickOrderSelect(this.dataset.cid)"><div class="fav-avatar">${escapeHTML(safeName.charAt(0).toUpperCase())}</div><div class="fav-name">${escapeHTML(safeName.split(' ')[0])}</div></div>`;
+  }).join('');
 }
-function quickOrderSelect(id){document.getElementById('clientSelect').value=id;showToast('👤 '+(lang==='uz'?'Tanlandi':'Выбран'),'info');}
+function quickOrderSelect(id){
+  const sel = document.getElementById('clientSelect');
+  if (sel) sel.value = id;
+  renderProductsGrid();
+  updateSummary();
+  showToast('👤 '+(lang==='uz'?'Tanlandi':'Выбран'),'info');
+}
 
 // PRODUCTS
 function renderProductsGrid(){
@@ -867,15 +920,19 @@ function renderProductsGrid(){
       const lbl = (st === 'empty' || st === 'out') ? (lang==='uz'?'Tugadi':'Нет') : `${stk} ${p.unit||'кг'}`;
       stockBadge = `<div class="stock-badge-mini ${st}">🏭 ${lbl}</div>`;
     }
+    const curQty = state.quantities[p.id] || 0;
+    const pIdAttr = escapeAttr(String(p.id));
+    const pName = escapeHTML(lang==='uz'?(p.nameUz||p.name||''):(p.name||p.nameUz||''));
+    const pUnit = escapeHTML(p.unit||'кг');
     return `
-    <div class="product-card" id="pc-${p.id}">
-      <div class="product-name">${p.emoji || '🥗'} ${lang==='uz'?(p.nameUz||p.name||''):(p.name||p.nameUz||'')}</div>
-      <div class="product-price">${fmt(price)} / ${p.unit||'кг'} ${hasCustom ? '<span style="color:var(--orange)">★</span>' : ''}</div>
+    <div class="product-card ${curQty > 0 ? 'selected' : ''}" id="pc-${pIdAttr}">
+      <div class="product-name">${p.emoji || '🥗'} ${pName}</div>
+      <div class="product-price">${fmt(price)} / ${pUnit} ${hasCustom ? '<span style="color:var(--orange)">★</span>' : ''}</div>
       ${stockBadge}
       <div class="product-qty">
-        <div class="qty-btn" onclick="changeQty('${p.id}',${-(p.step||0.5)})">−</div>
-        <div><span class="qty-val" id="qty-${p.id}">0</span> <span class="qty-unit">${p.unit||'кг'}</span></div>
-        <div class="qty-btn" onclick="changeQty('${p.id}',${p.step||0.5})">+</div>
+        <div class="qty-btn" onclick="changeQty('${pIdAttr}',${-(p.step||0.5)})">−</div>
+        <div><span class="qty-val" id="qty-${pIdAttr}">${curQty}</span> <span class="qty-unit">${pUnit}</span></div>
+        <div class="qty-btn" onclick="changeQty('${pIdAttr}',${p.step||0.5})">+</div>
       </div>
     </div>`;}).join('');
 }
@@ -896,7 +953,7 @@ function updateSummary(){
   if(!items.length){if(block)block.style.display='none';return;}
   if(block)block.style.display='block';
   let total=0,html='';
-  items.forEach(i=>{const sub=i.qty*i.price;total+=sub;const u=i.unit||'кг';html+=`<div class="summary-row"><span class="summary-name">${i.emoji||'🥗'} ${lang==='uz'?(i.nameUz||i.name||''):(i.name||i.nameUz||'')}</span><span><span class="summary-qty">${i.qty} ${u}</span><span class="summary-price"> · ${fmt(sub)}</span></span></div>`;});
+  items.forEach(i=>{const sub=i.qty*i.price;total+=sub;const u=escapeHTML(i.unit||'кг');html+=`<div class="summary-row"><span class="summary-name">${i.emoji||'🥗'} ${escapeHTML(lang==='uz'?(i.nameUz||i.name||''):(i.name||i.nameUz||''))}</span><span><span class="summary-qty">${i.qty} ${u}</span><span class="summary-price"> · ${fmt(sub)}</span></span></div>`;});
   html+=`<div class="total-row"><span class="total-label">${lang==='uz'?'Jami:':'Итого:'}</span><span class="total-amount">${fmt(total)} so'm</span></div>`;
   const sumEl=document.getElementById('orderSummary');
   if(sumEl)sumEl.innerHTML=html;
@@ -1061,7 +1118,7 @@ async function sendDaySummary(targetDateParam){
   const tgChatId=state.settings.tgChatId || '483325961';
   if(!tgToken||!tgChatId){showToast('⚠️ ' + (lang === 'uz' ? 'Telegram sozlanmagan' : 'Настройте Telegram'),'error');return false;}
   
-  const targetDate = targetDateParam || state.deliveryDate || getLocalDateString(0);
+  const targetDate = targetDateParam || getLocalDateString(0);
   const targetDateObj = parseLocalDate(targetDate);
   let displayDateStr;
   if (typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate.trim())) {
@@ -1114,11 +1171,13 @@ async function sendDaySummary(targetDateParam){
     const res = await r.json();
     if(res.ok){
       showToast('✅ ' + (isUz ? 'Hisobot yuborildi!' : 'Сводка отправлена!'),'success');
-      try {
-        const todayStr = new Date().toLocaleDateString('en-CA');
-        db.collection('settings').doc('main').set({ lastAutoSummaryDate: todayStr }, { merge: true });
-        localStorage.setItem('lastAutoSummary', todayStr);
-      } catch(e) {}
+      if (targetDate === getLocalDateString(0)) {
+        try {
+          const todayStr = new Date().toLocaleDateString('en-CA');
+          db.collection('settings').doc('main').set({ lastAutoSummaryDate: todayStr }, { merge: true });
+          localStorage.setItem('lastAutoSummary', todayStr);
+        } catch(e) {}
+      }
       return true;
     } else {
       showToast('❌ Ошибка Telegram','error');
@@ -1132,7 +1191,7 @@ async function sendDaySummary(targetDateParam){
 
 // Avtomatik kunlik xisobot yuborish (har kuni kechki 22:00 da)
 async function checkAutoDailySummary() {
-  if (!isOrdersLoaded || !state.orders) return;
+  if (!appInitialized || !isOrdersLoaded || !state.orders) return;
   const d = new Date();
   const targetTime = (state.settings && state.settings.tgSummaryTime) ? state.settings.tgSummaryTime : '22:00';
   const parts = targetTime.split(':').map(Number);
@@ -1263,7 +1322,7 @@ function renderOrdersList(filterText='',dateFilter=state.dateFilter){
   list.innerHTML = cardsHtml + moreBtn;
 }
 function filterOrders(v){renderOrdersList(v);}
-function filterByDate(f,el){ordersDisplayLimit=60;document.querySelectorAll('#page-orders .pill, #customOrderDate').forEach(p=>p.classList.remove('selected'));if(el)el.classList.add('selected');renderOrdersList(document.getElementById('ordersSearch')?.value||'',f);}
+function filterByDate(f,el){ordersDisplayLimit=60;document.querySelectorAll('#page-orders .pill:not(.orders-win-pill), #customOrderDate').forEach(p=>p.classList.remove('selected'));if(el)el.classList.add('selected');renderOrdersList(document.getElementById('ordersSearch')?.value||'',f);}
 
 window.updateOrderStatus = function(id, newStatus) {
   const o = state.orders.find(x => x.id == id);
@@ -1312,6 +1371,7 @@ function deleteOrder(id){
   if(!confirm(lang==='uz'?'O\'chirishni tasdiqlaysizmi?':'Удалить заказ?'))return;
   const o = state.orders.find(x => x.id == id);
   if (o && o.status !== 'cancelled' && !o.stockRestored && Array.isArray(o.items) && o.items.length) {
+    o.stockRestored = true;
     const deltas = {};
     o.items.forEach(i => { deltas[i.id] = (deltas[i.id] || 0) + (parseFloat(i.qty) || 0); });
     applyOrderStockDeltas(deltas, 'order_delete', o.id, o.client);
@@ -1324,7 +1384,7 @@ function copyOrder(id){
   document.getElementById('clientSelect').value=o.clientId||'';
   state.quantities={};
   items.forEach(i=>{state.quantities[i.id]=i.qty;});
-  state.selectedPayment=o.payment||'наличные';
+  state.selectedPayment=normalizeOrderPaymentForSelect(o.payment);
   document.querySelectorAll('.payment-pills .pill').forEach(p=>{p.classList.toggle('selected',p.dataset.pay===state.selectedPayment);});
   document.getElementById('orderNote').value=o.note||'';
   renderProductsGrid();
@@ -1422,6 +1482,9 @@ function saveEditOrder(){
       o.date = new Date(year, month - 1, day, hours, minutes, seconds).toISOString();
     }
   }
+  const wasConsignment = isConsignmentPayment(o.payment);
+  const wasDebtPaid = Boolean(o.debtPaid);
+  const prevTotal = Number(o.total) || 0;
   o.payment=document.getElementById('editOrderPayment').value;
   o.note=document.getElementById('editOrderNote').value;
   const courierName = document.getElementById('editOrderCourier').value;
@@ -1433,7 +1496,6 @@ function saveEditOrder(){
     if (o.status === 'delivering') o.status = 'new';
   }
   o.delivered = o.status === 'done';
-  o.debtPaid = !['консигнация','qarz','nasiya','долг'].includes((o.payment||'').toLowerCase());
   const newItems=PRODUCTS.map(p=>{
     const eqEl=document.getElementById('eqty-'+p.id);
     const qty=eqEl?(parseFloat(eqEl.textContent)||0):0;
@@ -1442,13 +1504,31 @@ function saveEditOrder(){
     const price = (cp !== undefined && cp !== null && cp !== '') ? Number(cp) : (Number(p.price)||0);
     return {...p,price,qty};
   }).filter(Boolean);
+  if (!newItems.length) {
+    showToast('⚠️ ' + (lang==='uz'?"Mahsulot qo'shing":'Добавьте продукт'), 'error');
+    return;
+  }
+  const newTotal = newItems.reduce((s,i)=>s+i.qty*i.price,0);
+  if (!isConsignmentPayment(o.payment)) {
+    o.debtPaid = true;
+    o.partialPaid = 0;
+    o.paymentHistory = [];
+    delete o.debtPaidAt;
+    delete o.debtPaidDate;
+  } else if (wasConsignment && wasDebtPaid) {
+    const paidSoFar = Math.max(Number(o.partialPaid) || 0, prevTotal);
+    o.debtPaid = newTotal <= paidSoFar;
+  } else if (!wasConsignment) {
+    o.debtPaid = false;
+    o.partialPaid = 0;
+  }
   if (o.status !== 'cancelled' && !o.stockRestored) {
     const deltas = {};
     oldItems.forEach(i => { deltas[i.id] = (deltas[i.id] || 0) + i.qty; });
     newItems.forEach(i => { deltas[i.id] = (deltas[i.id] || 0) - (parseFloat(i.qty) || 0); });
     applyOrderStockDeltas(deltas, 'order_edit', o.id, o.client);
   }
-  o.items=newItems;o.total=newItems.reduce((s,i)=>s+i.qty*i.price,0);o.sent=false;
+  o.items=newItems;o.total=newTotal;o.sent=false;
   db.collection('orders').doc(String(o.id)).set(o); closeModal('editOrderModal');
   try { renderOrdersList(document.getElementById('ordersSearch')?.value || ''); renderDelivery(); renderDebts(); renderDashboard(); updateBadges(); } catch(e) {}
   showToast('✅ '+(lang==='uz'?'Saqlandi':'Сохранено'),'success');
@@ -1468,22 +1548,24 @@ function showOrderDetail(id){
         ${orderPayEntries.map(p => `<div class="debt-payment-row"><span class="debt-payment-date">• ${formatPaymentDate(p.paidDate || p.date)}</span><span style="color:var(--green);font-weight:700;">${fmt(p.amount)} so'm</span></div>`).join('')}
       </div>`
     : '';
+  const dsDetail = isNaN(d.getTime()) ? '—' : `${d.toLocaleDateString('ru-RU')} ${d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}`;
+  const safeRatingCount = Math.max(0, Math.min(5, Math.floor(Number(o.rating) || 0)));
   document.getElementById('detailContent').innerHTML=`
     <div class="order-summary">
-      ${(o.items || []).map(i=>`<div class="summary-row"><span class="summary-name">${i.emoji||'🥗'} ${(lang==='uz'?(i.nameUz||i.name):i.name)||''}</span><span class="summary-qty">${i.qty}${i.unit||'кг'} · ${fmt(i.qty*i.price)} so'm</span></div>`).join('')}
+      ${(o.items || []).map(i=>`<div class="summary-row"><span class="summary-name">${i.emoji||'🥗'} ${escapeHTML((lang==='uz'?(i.nameUz||i.name):i.name)||'')}</span><span class="summary-qty">${i.qty}${escapeHTML(i.unit||'кг')} · ${fmt((Number(i.qty)||0)*(Number(i.price)||0))} so'm</span></div>`).join('')}
       <div class="total-row"><span class="total-label">${lang==='uz'?'Jami:':'Итого:'}</span><span class="total-amount">${fmt(o.total)} so'm</span></div>
       <div class="summary-row" style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);color:var(--green);font-weight:700">
         <span>📈 ${lang==='uz'?'Kutilayotgan sof foyda:':'Чистая прибыль:'}</span>
         <span>+${fmt(orderProfit)} so'm (${orderMarginPct}%)</span>
       </div>
     </div>
-    <button class="btn btn-outline" style="width:100%;margin-top:10px;padding:10px;font-weight:700;border-color:var(--accent);color:var(--accent);" onclick="openLabelModal(${o.id})">
+    <button class="btn btn-outline" style="width:100%;margin-top:10px;padding:10px;font-weight:700;border-color:var(--accent);color:var(--accent);" data-oid="${escapeAttr(String(o.id))}" onclick="openLabelModal(this.dataset.oid)">
       🏷️ ${lang==='uz'?'Qadoq yorliqlarini chop etish (Termo-etiketka)':'Печать этикеток на упаковку'}
     </button>
     <div style="font-size:13px;color:var(--text2);line-height:2">
-      ${pi[o.payment]||'💳'} <b>${o.payment}</b> · 📅 ${d.toLocaleDateString('ru-RU')} ${d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}
-      ${o.phone?`<br>📞 ${o.phone}`:''}${o.note?`<br>📝 ${o.note}`:''}
-      ${o.rating ? `<br><div style="display:inline-block; margin-top:8px; padding:4px 10px; background:rgba(255,215,0,0.1); border-radius:12px; border:1px solid rgba(255,215,0,0.3); color:gold; font-size:16px;">${'⭐'.repeat(o.rating)}</div>` : ''}
+      ${pi[o.payment]||'💳'} <b>${escapeHTML(o.payment||'')}</b> · 📅 ${dsDetail}
+      ${o.phone?`<br>📞 ${escapeHTML(o.phone)}`:''}${o.note?`<br>📝 ${escapeHTML(o.note)}`:''}
+      ${safeRatingCount > 0 ? `<br><div style="display:inline-block; margin-top:8px; padding:4px 10px; background:rgba(255,215,0,0.1); border-radius:12px; border:1px solid rgba(255,215,0,0.3); color:gold; font-size:16px;">${'⭐'.repeat(safeRatingCount)}</div>` : ''}
     </div>
     ${orderPayHtml}`;
   openModal('orderDetailModal');
@@ -1512,20 +1594,20 @@ function printInvoice(id){
       </div>
       <div style="text-align:right;">
         <div style="font-size:20px;font-weight:800;color:#7c6af7;">${num}</div>
-        <div style="font-size:13px;color:#888;">${d.toLocaleDateString('ru-RU')} ${d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}</div>
+        <div style="font-size:13px;color:#888;">${isNaN(d.getTime()) ? '—' : `${d.toLocaleDateString('ru-RU')} ${d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}`}</div>
       </div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:24px;">
       <div style="background:#f8f8ff;border-radius:12px;padding:14px;">
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#888;margin-bottom:6px;">Клиент</div>
-        <div style="font-weight:800;font-size:17px;">${o.client}</div>
-        ${o.phone?`<div style="font-size:13px;color:#666;margin-top:3px;">📞 ${o.phone}</div>`:''}
-        <div style="font-size:13px;color:#666;margin-top:3px;">${o.type}</div>
+        <div style="font-weight:800;font-size:17px;">${escapeHTML(o.client||'')}</div>
+        ${o.phone?`<div style="font-size:13px;color:#666;margin-top:3px;">📞 ${escapeHTML(o.phone)}</div>`:''}
+        <div style="font-size:13px;color:#666;margin-top:3px;">${escapeHTML(o.type||'')}</div>
       </div>
       <div style="background:#f8f8ff;border-radius:12px;padding:14px;">
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#888;margin-bottom:6px;">Оплата</div>
-        <div style="font-weight:700;font-size:15px;">${o.payment}</div>
-        ${o.note?`<div style="font-size:12px;color:#888;margin-top:4px;">📝 ${o.note}</div>`:''}
+        <div style="font-weight:700;font-size:15px;">${escapeHTML(o.payment||'')}</div>
+        ${o.note?`<div style="font-size:12px;color:#888;margin-top:4px;">📝 ${escapeHTML(o.note)}</div>`:''}
       </div>
     </div>
     <table style="width:100%;border-collapse:collapse;margin-bottom:20px;">
@@ -1539,12 +1621,12 @@ function printInvoice(id){
         </tr>
       </thead>
       <tbody>
-        ${o.items.map((i,n)=>`<tr style="border-bottom:1px solid #eee;${n%2?'background:#fafafa':''}">
+        ${(o.items || []).map((i,n)=>`<tr style="border-bottom:1px solid #eee;${n%2?'background:#fafafa':''}">
           <td style="padding:10px 14px;font-size:13px;color:#888;">${n+1}</td>
-          <td style="padding:10px 14px;font-weight:600;">${i.emoji} ${i.name}</td>
-          <td style="padding:10px 14px;text-align:center;font-weight:700;">${i.qty} ${i.unit||'кг'}</td>
+          <td style="padding:10px 14px;font-weight:600;">${i.emoji||'🥗'} ${escapeHTML(i.name||i.nameUz||'')}</td>
+          <td style="padding:10px 14px;text-align:center;font-weight:700;">${i.qty} ${escapeHTML(i.unit||'кг')}</td>
           <td style="padding:10px 14px;text-align:right;color:#888;">${fmt(i.price)}</td>
-          <td style="padding:10px 14px;text-align:right;font-weight:700;color:#56d4a0;">${fmt(i.qty*i.price)}</td>
+          <td style="padding:10px 14px;text-align:right;font-weight:700;color:#56d4a0;">${fmt((Number(i.qty)||0)*(Number(i.price)||0))}</td>
         </tr>`).join('')}
       </tbody>
       <tfoot>
@@ -1717,7 +1799,7 @@ function getDebtSummaryByClient() {
   const debtOrders = (state.orders || []).filter(isDebtOrder);
   const byClient = {};
   const nowMs = Date.now();
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalDateString(0);
 
   debtOrders.forEach(o => {
     const cKey = String(o.clientId || '');
@@ -1813,7 +1895,7 @@ function renderDebts(){
     return;
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalDateString(0);
   list.innerHTML = filtered.map(([cid, data]) => {
     const remaining = data.remaining;
     const safeCid = String(cid).replace(/[^a-zA-Z0-9_-]/g, '');
@@ -1887,10 +1969,71 @@ function renderDebtPaymentHistory() {
             <span class="tag ${badgeClass}">${badgeLabel}</span>
           </div>
         </div>
-        <div style="font-weight:800;color:var(--green);white-space:nowrap;">+${fmt(p.amount)} so'm</div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <div style="font-weight:800;color:var(--green);white-space:nowrap;">+${fmt(p.amount)} so'm</div>
+          <button class="btn btn-outline btn-sm" style="padding:3px 7px;font-size:11px;" title="${lang === 'uz' ? 'Sanani tahrirlash' : 'Изменить дату'}" data-cid="${escapeAttr(String(p.clientId))}" data-iso="${escapeAttr(String(p.date || ''))}" data-pdate="${escapeAttr(String(p.paidDate || ''))}" data-method="${escapeAttr(String(p.method || ''))}" onclick="editDebtPaymentDate(this.dataset.cid, this.dataset.iso, this.dataset.pdate, this.dataset.method)">✏️</button>
+        </div>
       </div>`;
     }).join('')}
   </div>`;
+}
+
+function editDebtPaymentDate(clientId, oldIso, oldPaidDate, method) {
+  const defaultVal = oldPaidDate || getLocalDateString(0);
+  const input = prompt(
+    lang === 'uz' ? "Yangi to'lov sanasini kiriting (YYYY-MM-DD):" : 'Введите новую дату оплаты (YYYY-MM-DD):',
+    defaultVal
+  );
+  if (input === null) return;
+  const newDateStr = input.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(newDateStr)) {
+    showToast(lang === 'uz' ? "Noto'g'ri sana formati (YYYY-MM-DD)" : 'Неверный формат даты (YYYY-MM-DD)', 'error');
+    return;
+  }
+  const payInfo = resolvePaymentDateInfo(newDateStr);
+  const batch = db.batch();
+  let updatedCount = 0;
+
+  (state.orders || []).forEach(o => {
+    if (!o || String(o.clientId) !== String(clientId)) return;
+    let changed = false;
+    const hasHistory = Array.isArray(o.paymentHistory) && o.paymentHistory.length > 0;
+    if (hasHistory) {
+      o.paymentHistory.forEach(h => {
+        if (!h) return;
+        const hPaidDate = getPaymentEntryDateStr(h);
+        const matchIso = oldIso && h.date === oldIso;
+        const matchDate = !oldIso && oldPaidDate && hPaidDate === oldPaidDate;
+        const matchMethod = !method || (h.method || 'qisman_tolov') === method;
+        if ((matchIso || matchDate) && matchMethod) {
+          h.date = payInfo.iso;
+          h.paidDate = payInfo.dateStr;
+          changed = true;
+        }
+      });
+    }
+    const orderPaidDate = o.debtPaidDate || getPaymentEntryDateStr(null, o.debtPaidAt);
+    if (o.debtPaid && ((oldIso && o.debtPaidAt === oldIso) || (oldPaidDate && orderPaidDate === oldPaidDate && !hasHistory) || (changed && hasHistory && o.paymentHistory[o.paymentHistory.length - 1]?.date === payInfo.iso))) {
+      o.debtPaidAt = payInfo.iso;
+      o.debtPaidDate = payInfo.dateStr;
+      changed = true;
+    }
+    if (changed) {
+      updatedCount++;
+      const payload = { paymentHistory: Array.isArray(o.paymentHistory) ? o.paymentHistory : [] };
+      if (o.debtPaidAt) payload.debtPaidAt = o.debtPaidAt;
+      if (o.debtPaidDate) payload.debtPaidDate = o.debtPaidDate;
+      batch.update(db.collection('orders').doc(String(o.id)), payload);
+    }
+  });
+
+  if (updatedCount > 0) {
+    batch.commit().catch(() => {});
+    try { renderDebts(); renderOrdersList(document.getElementById('ordersSearch')?.value || ''); renderDashboard(); renderStats(); updateBadges(); } catch (e) {}
+    showToast(`✅ ${lang === 'uz' ? 'Sana yangilandi' : 'Дата обновлена'}: ${formatPaymentDate(payInfo.dateStr)}`, 'success');
+  } else {
+    showToast(lang === 'uz' ? "To'lov yozuvi topilmadi" : 'Запись об оплате не найдена', 'error');
+  }
 }
 
 async function setDebtPromiseDate(clientId) {
@@ -1899,7 +2042,7 @@ async function setDebtPromiseDate(clientId) {
     showToast(lang === 'uz' ? 'Mijoz topilmadi' : 'Клиент не найден', 'error');
     return;
   }
-  const defaultDate = client.promiseDate || new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  const defaultDate = client.promiseDate || getLocalDateString(3);
   const input = prompt(
     lang === 'uz' ? "To'lov va'da sanasi (YYYY-MM-DD, tozalash uchun bo'sh qoldiring):" : 'Обещанная дата оплаты (YYYY-MM-DD):',
     defaultDate
@@ -1961,10 +2104,10 @@ async function sendDebtReminder(clientId) {
 }
 
 async function sendOverdueDebtReminders() {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalDateString(0);
   const byClient = getDebtSummaryByClient();
   const targets = Object.entries(byClient).filter(([, d]) =>
-    d.ageDays >= 8 &&
+    d.isOverdue &&
     Boolean(d.tgId) &&
     !(d.lastDebtReminderAt && d.lastDebtReminderAt.startsWith(todayIso))
   );
@@ -2036,6 +2179,7 @@ function markDebtPaid(clientId, customDateStr, skipConfirm){
     if(String(o.clientId)===String(clientId) && isDebtOrder(o)){
       const unpaidAmount = Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0));
       o.debtPaid = true;
+      o.partialPaid = Number(o.total) || 0;
       o.debtPaidAt = payInfo.iso;
       o.debtPaidDate = payInfo.dateStr;
       if (!Array.isArray(o.paymentHistory)) o.paymentHistory = [];
@@ -2049,6 +2193,7 @@ function markDebtPaid(clientId, customDateStr, skipConfirm){
       }
       batch.update(db.collection('orders').doc(String(o.id)), {
         debtPaid: true,
+        partialPaid: o.partialPaid,
         debtPaidAt: o.debtPaidAt,
         debtPaidDate: o.debtPaidDate,
         paymentHistory: o.paymentHistory
@@ -2088,6 +2233,8 @@ function applyPartialPayment(){
   // FIFO: Sort unpaid debt orders by date ascending (oldest debt first)
   const debtOrders=(state.orders || []).filter(o=>String(o.clientId)==String(partialClientId) && isDebtOrder(o))
     .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
+  const modifiedOrders = [];
+  let applied = 0;
   debtOrders.forEach(o=>{
     if (rem <= 0) return;
     const owed=Math.max(0, (Number(o.total)||0)-(Number(o.partialPaid)||0));
@@ -2110,9 +2257,11 @@ function applyPartialPayment(){
       o.partialPaid=(Number(o.partialPaid)||0)+rem;
       rem=0;
     }
+    applied += alloc;
+    modifiedOrders.push(o);
   });
   const batch = db.batch();
-  debtOrders.forEach(o => {
+  modifiedOrders.forEach(o => {
     const payload = {
       debtPaid: !!o.debtPaid,
       partialPaid: Number(o.partialPaid)||0,
@@ -2123,9 +2272,10 @@ function applyPartialPayment(){
     batch.update(db.collection('orders').doc(String(o.id)), payload);
   });
   batch.commit().catch(()=>{});
+  partialClientId = null;
   closeModal('partialPayModal');
   try { renderDebts(); renderOrdersList(document.getElementById('ordersSearch')?.value || ''); renderDashboard(); renderStats(); updateBadges(); } catch(e) {}
-  showToast(`✅ ${fmt(paid)} so'm (${formatPaymentDate(payInfo.dateStr)}) ${lang==='uz'?"qo'shildi":'зачислено'}`,'success');
+  showToast(`✅ ${fmt(applied > 0 ? applied : paid)} so'm (${formatPaymentDate(payInfo.dateStr)}) ${lang==='uz'?"qo'shildi":'зачислено'}`,'success');
 }
 
 // DELIVERY
@@ -2171,7 +2321,7 @@ function renderDelivery(customOrdersList, targetDateStr){
   const total=dayOrders.length;
   const done=dayOrders.filter(o=>o.delivered || o.status === 'done').length;
   const countEl = document.getElementById('deliveryCount');
-  if (countEl) countEl.textContent=isToday ? ((total-done)||'') : '';
+  if (countEl && isToday) countEl.textContent = (total - done) || '';
   const subtitleEl = document.getElementById('deliverySubtitle');
   if (subtitleEl) subtitleEl.textContent=`${lang==='uz'?'Jami':'Всего'}: ${total} · ${lang==='uz'?'Bajarildi':'Доставлено'}: ${done}`;
   const list=document.getElementById('deliveryList');
@@ -2236,7 +2386,7 @@ function populateClientSelect(){
   const editSel=document.getElementById('editOrderClient');
   const optsHtml=(state.clients || []).map(c=>`<option value="${c.id}">${escapeHTML(c.name || 'Mijoz')} (${escapeHTML(c.type || 'кафе')})</option>`).join('');
   if(sel){
-    sel.onchange = renderProductsGrid;
+    sel.onchange = () => { renderProductsGrid(); updateSummary(); };
     const cur=sel.value;
     sel.innerHTML=`<option value="">${lang==='uz'?'— Mijozni tanlang —':'— Выберите клиента —'}</option>`+optsHtml;
     if(cur)sel.value=cur;
@@ -2292,7 +2442,15 @@ function deleteClient(id){
   if(!confirm(msg))return;
   const batch = db.batch();
   batch.delete(db.collection('clients').doc(String(id)));
-  (state.orders || []).filter(o=>String(o.clientId)===String(id)).forEach(o => batch.delete(db.collection('orders').doc(String(o.id))));
+  (state.orders || []).filter(o=>String(o.clientId)===String(id)).forEach(o => {
+    if (o && o.status !== 'cancelled' && !o.stockRestored && Array.isArray(o.items) && o.items.length) {
+      o.stockRestored = true;
+      const deltas = {};
+      o.items.forEach(i => { deltas[i.id] = (deltas[i.id] || 0) + (parseFloat(i.qty) || 0); });
+      applyOrderStockDeltas(deltas, 'client_delete', o.id, o.client);
+    }
+    batch.delete(db.collection('orders').doc(String(o.id)));
+  });
   batch.commit();
   showToast('🗑 '+(lang==='uz'?"O'chirildi":'Удалён'),'info');
   syncClientsToSheets(true);
@@ -2307,10 +2465,11 @@ function openEditClientModal(id){
   document.getElementById('editClientType').value=c.type||'кафе';
   document.getElementById('editClientAddress').value=c.address||'';
   const customPricesHTML = (PRODUCTS || []).map(p => {
-    const currentPrice = (c.customPrices && c.customPrices[p.id]) ? c.customPrices[p.id] : '';
+    const rawCp = c.customPrices ? c.customPrices[p.id] : undefined;
+    const currentPrice = (rawCp !== undefined && rawCp !== null && rawCp !== '') ? rawCp : '';
     return `<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
-      <div style="flex:1;font-size:14px">${p.emoji || '🥗'} ${p.name}</div>
-      <input type="number" id="cp_edit_${p.id}" class="form-input" style="width:120px;padding:8px" placeholder="${p.price}" value="${currentPrice}">
+      <div style="flex:1;font-size:14px">${p.emoji || '🥗'} ${escapeHTML(p.name || p.nameUz || '')}</div>
+      <input type="number" id="cp_edit_${escapeAttr(String(p.id))}" class="form-input" style="width:120px;padding:8px" placeholder="${p.price}" value="${escapeAttr(String(currentPrice))}">
     </div>`;
   }).join('');
   document.getElementById('editClientPrices').innerHTML = customPricesHTML;
@@ -2326,8 +2485,11 @@ function saveEditClient(){
   // Gather custom prices
   c.customPrices = {};
   PRODUCTS.forEach(p => {
-    const cp = parseFloat(document.getElementById('cp_edit_' + p.id)?.value);
-    if (!isNaN(cp) && cp > 0) c.customPrices[p.id] = cp;
+    const raw = document.getElementById('cp_edit_' + p.id)?.value;
+    if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+      const cp = parseFloat(raw);
+      if (!isNaN(cp) && cp >= 0) c.customPrices[p.id] = cp;
+    }
   });
   
   const batch = db.batch();
@@ -2367,8 +2529,8 @@ function showClientHistory(clientId){
 function openNewClientModal(){['newClientName','newClientPhone','newClientAddress'].forEach(id=>document.getElementById(id).value='');
   const customPricesHTML = PRODUCTS.map(p => {
     return `<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
-      <div style="flex:1;font-size:14px">${p.emoji} ${p.name}</div>
-      <input type="number" id="cp_new_${p.id}" class="form-input" style="width:120px;padding:8px" placeholder="${p.price}">
+      <div style="flex:1;font-size:14px">${p.emoji || '🥗'} ${escapeHTML(p.name || p.nameUz || '')}</div>
+      <input type="number" id="cp_new_${escapeAttr(String(p.id))}" class="form-input" style="width:120px;padding:8px" placeholder="${p.price}">
     </div>`;
   }).join('');
   document.getElementById('newClientPrices').innerHTML = customPricesHTML;
@@ -2379,8 +2541,11 @@ function saveNewClient(){
   
   const customPrices = {};
   PRODUCTS.forEach(p => {
-    const cp = parseFloat(document.getElementById('cp_new_' + p.id)?.value);
-    if (!isNaN(cp) && cp > 0) customPrices[p.id] = cp;
+    const raw = document.getElementById('cp_new_' + p.id)?.value;
+    if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+      const cp = parseFloat(raw);
+      if (!isNaN(cp) && cp >= 0) customPrices[p.id] = cp;
+    }
   });
   
   const nc = {id:Date.now(),name,phone:document.getElementById('newClientPhone').value.trim(),type:document.getElementById('newClientType').value,address:document.getElementById('newClientAddress').value.trim(),createdAt:new Date().toISOString(), customPrices};
@@ -2399,21 +2564,22 @@ function renderStats(){
       if (isNaN(d.getTime())) return false;
       d.setHours(0,0,0,0);
       let ok = true;
-      if(sd) { const start = new Date(sd); start.setHours(0,0,0,0); if(d < start) ok = false; }
-      if(ed) { const end = new Date(ed); end.setHours(0,0,0,0); if(d > end) ok = false; }
+      if(sd) { const start = parseLocalDate(sd); start.setHours(0,0,0,0); if(d < start) ok = false; }
+      if(ed) { const end = parseLocalDate(ed); end.setHours(0,0,0,0); if(d > end) ok = false; }
       return ok;
     });
   }
   const originalOrders = state.orders;
+  const activeAllOrders = (originalOrders || []).filter(o => o && o.status !== 'cancelled');
   state.orders = orders;
   try {
     const today=new Date().toDateString();
     const todayO=orders.filter(o=>o.date&&new Date(o.date).toDateString()===today);
-    const todayBreakdown = getDailyCashBreakdown(orders, new Date());
+    const todayBreakdown = getDailyCashBreakdown(activeAllOrders, new Date());
     const todayRev = todayBreakdown.totalRealizedRev;
     const totalRev = orders.reduce((s,o)=>{
       if (isConsignmentPayment(o.payment)) {
-        return s + (Number(o.partialPaid) || (o.debtPaid ? (Number(o.total) || 0) : 0));
+        return s + (o.debtPaid ? (Number(o.total) || 0) : (Number(o.partialPaid) || 0));
       }
       return s + (Number(o.total) || 0);
     }, 0);
@@ -2520,7 +2686,7 @@ function renderWeekCompare(){
   const thisRev=thisWeekO.reduce((s,o)=>s+(Number(o.total)||0),0);
   const lastRev=lastWeekO.reduce((s,o)=>s+(Number(o.total)||0),0);
   const maxRev=Math.max(thisRev,lastRev,1);
-  const diff=lastRev?Math.round((thisRev-lastRev)/lastRev*100):100;
+  const diff=lastRev?Math.round((thisRev-lastRev)/lastRev*100):(thisRev>0?100:0);
   const arrow=diff>=0?'📈':'📉';
   wcEl.innerHTML=`
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
@@ -2592,23 +2758,31 @@ function renderChart(){
 function renderForecast(){
   const fb = document.getElementById('forecastBlock'); if (!fb) return;
   const active=(state.orders||[]).filter(o=>o&&o.status!=='cancelled'&&o.date&&!isNaN(new Date(o.date).getTime()));
-  const byDay=[{s:0,c:0},{s:0,c:0},{s:0,c:0},{s:0,c:0},{s:0,c:0},{s:0,c:0},{s:0,c:0}];
-  active.forEach(o=>{const wd=(new Date(o.date).getDay()+6)%7;byDay[wd].s+=(Number(o.total)||0);byDay[wd].c++;});
+  const byDay=Array.from({length:7},()=>({s:0,c:0,days:new Set()}));
+  active.forEach(o=>{
+    const od = new Date(o.date);
+    const wd=(od.getDay()+6)%7;
+    byDay[wd].s+=(Number(o.total)||0);
+    byDay[wd].c++;
+    byDay[wd].days.add(od.toDateString());
+  });
   const tmr=new Date();tmr.setDate(tmr.getDate()+1);
   const tmrDayWd=(tmr.getDay()+6)%7;
   const forecast=byDay[tmrDayWd];
-  const avgF=forecast.c?Math.round(forecast.s/forecast.c):0;
+  const dayCount = forecast.days.size || 0;
+  const avgF=dayCount?Math.round(forecast.s/dayCount):0;
+  const avgOrders=dayCount?Math.round(forecast.c/dayCount):0;
   // Product forecast
   const prodByDay=(PRODUCTS||[]).map(p=>{
-    let s=0,c=0;
-    active.forEach(o=>{if((new Date(o.date).getDay()+6)%7===tmrDayWd){const it=(o.items||[]).find(i=>i&&i.id===p.id);if(it){s+=(Number(it.qty)||0);c++;}}});
-    return{...p,avgQty:c?Math.round(s/c*10)/10:0};
+    let s=0;
+    active.forEach(o=>{if((new Date(o.date).getDay()+6)%7===tmrDayWd){const it=(o.items||[]).find(i=>i&&i.id===p.id);if(it){s+=(Number(it.qty)||0);}}});
+    return{...p,avgQty:dayCount?Math.round((s/dayCount)*10)/10:0};
   }).filter(p=>p.avgQty>0);
   fb.innerHTML=!avgF
     ?`<div style="color:var(--text3);font-size:13px">${lang==='uz'?'Ma\'lumot yetarli emas':'Недостаточно данных'}</div>`
     :`<div class="avg-chip" style="margin-bottom:10px"><span>📅</span><span>${T[lang].tomorrow} (${T[lang].weekDays[tmrDayWd]})</span></div>
     <div style="font-size:22px;font-weight:900;color:var(--accent);margin-bottom:8px">~${fmt(avgF)} so'm</div>
-    <div style="font-size:13px;color:var(--text2);margin-bottom:10px">${lang==='uz'?'Kutilayotgan buyurtmalar':'Ожид. заказов'}: ~${forecast.c}</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:10px">${lang==='uz'?'Kutilayotgan buyurtmalar':'Ожид. заказов'}: ~${avgOrders}</div>
     ${prodByDay.length?`<div style="font-size:12px;color:var(--text2);margin-bottom:6px;font-weight:600">${lang==='uz'?'Taxminiy kerak':'Примерно нужно'}:</div>${prodByDay.map(p=>`<div class="forecast-row"><div class="forecast-day">${p.emoji||'🥗'} ${escapeHTML(lang==='uz'?(p.nameUz||p.name||''):(p.name||p.nameUz||''))}</div><div class="forecast-amt">~${p.avgQty}${p.unit||'кг'}</div></div>`).join('')}`:''}`;
 }
 
@@ -2711,8 +2885,8 @@ function renderProductsSettings(){
     return `
     <div style="background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);padding:12px;margin-bottom:8px">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
-        <span style="font-size:22px">${p.emoji}</span>
-        <div style="flex:1;font-weight:700">${p.name} <span style="font-size:11px;font-weight:400;color:var(--text3)">(${p.unit||'кг'})</span></div>
+        <span style="font-size:22px">${p.emoji || '🥗'}</span>
+        <div style="flex:1;font-weight:700">${escapeHTML(p.name||'')} <span style="font-size:11px;font-weight:400;color:var(--text3)">(${escapeHTML(p.unit||'кг')})</span></div>
         ${stockBadge}
         <button onclick="deleteProduct(${i})" style="background:rgba(247,90,90,.12);border:1px solid rgba(247,90,90,.3);color:var(--danger);border-radius:8px;padding:5px 10px;cursor:pointer;font-size:13px">🗑</button>
       </div>
@@ -2731,7 +2905,8 @@ function renderProductsSettings(){
   }).join('');
 }
 function updateProductPrice(idx,val){
-  const newPrice=parseInt(val)||0;if(!newPrice)return;
+  if (!requireAdminRole()) return;
+  const newPrice=parseInt(val)||0;if(newPrice<=0)return;
   const p=PRODUCTS[idx];if(!p)return;
   p.price=newPrice;saveProducts();
   if(confirm(lang==='uz'?`Eski buyurtmalarni qayta hisoblash? (${p.name})`:`Пересчитать старые заказы по новой цене? (${p.name})`)){
@@ -2756,12 +2931,14 @@ function updateProductPrice(idx,val){
   showToast('✅ '+(lang==='uz'?'Narx yangilandi':'Цена обновлена'),'success');
 }
 function updateProductCost(idx,val){
+  if (!requireAdminRole()) return;
   if(!PRODUCTS[idx])return;
-  PRODUCTS[idx].cost=parseInt(val)||0;saveProducts();renderProductsSettings();
+  PRODUCTS[idx].cost=Math.max(0,parseInt(val)||0);saveProducts();renderProductsSettings();
   try { renderDashboard(); } catch(e) {}
   showToast('✅ '+(lang==='uz'?'Tannarx saqlandi':'Себестоимость сохранена'),'success');
 }
 function deleteProduct(idx){
+  if (!requireAdminRole()) return;
   const p=PRODUCTS[idx];if(!p)return;
   if(!confirm(lang==='uz'?`"${p.name}"ni o'chirishni tasdiqlaysizmi?`:`Удалить продукт "${p.name}"?`))return;
   PRODUCTS.splice(idx,1);
@@ -2778,9 +2955,10 @@ function openAddProductModal(){
   openModal('addProductModal');
 }
 function saveNewProduct(){
+  if (!requireAdminRole()) return;
   const name=document.getElementById('newProdName').value.trim();
   const price=parseInt(document.getElementById('newProdPrice').value)||0;
-  if(!name||!price){showToast('⚠️ '+(lang==='uz'?'Nom va narx kiriting':'Введите название и цену'),'error');return;}
+  if(!name||price<=0){showToast('⚠️ '+(lang==='uz'?'Nom va narx kiriting':'Введите название и цену'),'error');return;}
   const unit=document.getElementById('newProdUnit').value;
   let stockStr = document.getElementById('newProdStock').value.trim();
   let stock = stockStr === '' ? '' : parseFloat(stockStr);
@@ -2811,8 +2989,8 @@ function renderCouriersSettings(){
   const el=document.getElementById('couriersSettingsList');if(!el)return;
   if(!state.couriers.length) { el.innerHTML = `<div style="font-size:12px;color:var(--text3);padding:10px 0">Нет курьеров</div>`; return; }
   el.innerHTML=state.couriers.map(c=>`<div style="display:flex;justify-content:space-between;background:var(--bg2);border:1px solid var(--border);padding:10px;border-radius:10px;margin-bottom:8px">
-    <div><div style="font-weight:700">${c.name}</div><div style="font-size:11px;color:var(--text2)">PIN: ${c.pin}</div></div>
-    <button onclick="deleteCourier(${c.id})" style="background:rgba(247,90,90,.1);color:var(--danger);border:none;border-radius:6px;padding:4px 8px;cursor:pointer">🗑</button>
+    <div><div style="font-weight:700">${escapeHTML(c.name||'')}</div><div style="font-size:11px;color:var(--text2)">PIN: ${escapeHTML(String(c.pin||''))}</div></div>
+    <button data-id="${escapeAttr(String(c.id))}" onclick="deleteCourier(this.dataset.id)" style="background:rgba(247,90,90,.1);color:var(--danger);border:none;border-radius:6px;padding:4px 8px;cursor:pointer">🗑</button>
   </div>`).join('');
 }
 function openAddCourierModal() {
@@ -2821,6 +2999,7 @@ function openAddCourierModal() {
   openModal('addCourierModal');
 }
 function saveNewCourier(){
+  if (!requireAdminRole()) return;
   const name=document.getElementById('newCourierName').value.trim();
   const pin=document.getElementById('newCourierPin').value.trim();
   if(!name || !pin) { showToast('⚠️ Введите логин и пин', 'error'); return; }
@@ -2830,10 +3009,11 @@ function saveNewCourier(){
   showToast('✅ '+(lang==='uz'?"Qo'shildi":'Добавлен'), 'success');
 }
 function deleteCourier(id){
+  if (!requireAdminRole()) return;
   db.collection('couriers').doc(String(id)).delete();
 }
 function populateCourierSelects(){
-  const html = '<option value="">-- Без курьера --</option>' + state.couriers.map(c=>`<option value="${c.name}">${c.name}</option>`).join('');
+  const html = '<option value="">-- Без курьера --</option>' + state.couriers.map(c=>`<option value="${escapeAttr(c.name||'')}">${escapeHTML(c.name||'')}</option>`).join('');
   const oc = document.getElementById('orderCourier'); if(oc) oc.innerHTML=html;
   const eoc = document.getElementById('editOrderCourier'); if(eoc) eoc.innerHTML=html;
 }
@@ -2842,8 +3022,8 @@ function renderAgentsSettings(){
   const el=document.getElementById('agentsSettingsList');if(!el)return;
   if(!state.agents.length) { el.innerHTML = `<div style="font-size:12px;color:var(--text3);padding:10px 0">Нет агентов</div>`; return; }
   el.innerHTML=state.agents.map(a=>`<div style="display:flex;justify-content:space-between;background:var(--bg2);border:1px solid var(--border);padding:10px;border-radius:10px;margin-bottom:8px">
-    <div><div style="font-weight:700">${a.name}</div><div style="font-size:11px;color:var(--text2)">PIN: ${a.pin}</div></div>
-    <button onclick="deleteAgent(${a.id})" style="background:rgba(247,90,90,.1);color:var(--danger);border:none;border-radius:6px;padding:4px 8px;cursor:pointer">🗑️</button>
+    <div><div style="font-weight:700">${escapeHTML(a.name||'')}</div><div style="font-size:11px;color:var(--text2)">PIN: ${escapeHTML(String(a.pin||''))}</div></div>
+    <button data-id="${escapeAttr(String(a.id))}" onclick="deleteAgent(this.dataset.id)" style="background:rgba(247,90,90,.1);color:var(--danger);border:none;border-radius:6px;padding:4px 8px;cursor:pointer">🗑️</button>
   </div>`).join('');
 }
 function openAddAgentModal() {
@@ -2852,6 +3032,7 @@ function openAddAgentModal() {
   openModal('addAgentModal');
 }
 function saveNewAgent(){
+  if (!requireAdminRole()) return;
   const name=document.getElementById('newAgentName').value.trim();
   const pin=document.getElementById('newAgentPin').value.trim();
   if(!name || !pin) { showToast('⚠️ Введите логин и пин', 'error'); return; }
@@ -2861,6 +3042,7 @@ function saveNewAgent(){
   showToast('✅ '+(lang==='uz'?"Qo'shildi":'Добавлен'), 'success');
 }
 function deleteAgent(id){
+  if (!requireAdminRole()) return;
   db.collection('agents').doc(String(id)).delete();
 }
 
@@ -2888,7 +3070,7 @@ function saveSettings(){
     localStorage.setItem('geminiApiKey', state.settings.geminiApiKey);
   }
   if(typeof checkAiKeyStatus === 'function') checkAiKeyStatus();
-  db.collection('settings').doc('main').set(state.settings);
+  db.collection('settings').doc('main').set(state.settings, { merge: true });
   showToast('✅ '+(lang==='uz'?'Saqlandi':'Сохранено'),'success');
 }
 async function testTelegram(){saveSettings();const{tgToken,tgChatId}=state.settings;if(!tgToken||!tgChatId){showToast('⚠️','error');return;}try{const r=await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:tgChatId,text:'🥗 <b>СалатПро</b> – тест ✅',parse_mode:'HTML'})});if((await r.json()).ok)showToast('✅ Telegram OK!','success');else showToast('❌','error');}catch(e){showToast('❌','error');}}
@@ -3282,11 +3464,11 @@ function updateYandexMarkers(all,route){
     const debt=(state.orders || []).filter(o=>String(o.clientId)==String(c.id) && isDebtOrder(o)).reduce((s,o)=>s+((Number(o.total)||0)-(Number(o.partialPaid)||0)),0);
     
     const iconLayout = ymaps.templateLayoutFactory.createClass(
-        `<div style="background:${clr};color:white;border-radius:50%;width:32px;height:32px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;border:2px solid white;box-shadow:0 2px 8px rgba(0,0,0,.3); transform: translate(-16px, -16px)">${num}</div>`
+        `<div style="background:${clr};color:white;border-radius:50%;width:32px;height:32px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;border:2px solid white;box-shadow:0 2px 8px rgba(0,0,0,.3); transform: translate(-16px, -16px)">${escapeHTML(String(num))}</div>`
     );
     
     const pm = new ymaps.Placemark([c.lat,c.lng], {
-        balloonContent: `<b>${c.name}</b><br>${c.type}<br>${state.orders.filter(o=>o.clientId==c.id).length} заказов${debt>0?'<br>💰 '+fmt(debt)+' so\'m':''}`
+        balloonContent: `<b>${escapeHTML(c.name||'')}</b><br>${escapeHTML(c.type||'')}<br>${(state.orders||[]).filter(o=>o&&o.status!=='cancelled'&&o.clientId==c.id).length} заказов${debt>0?'<br>💰 '+fmt(debt)+' so\'m':''}`
     }, {
         iconLayout: iconLayout,
         iconShape: { type: 'Circle', coordinates: [0, 0], radius: 16 }
@@ -3356,7 +3538,9 @@ if (typeof window !== 'undefined') {
 }
 async function flushOfflineQueue(){
   if(!offlineQueue.length)return;
-  const{tgToken,tgChatId}=state.settings;
+  const tgCfg = getTelegramConfig();
+  const tgToken = tgCfg.tgToken;
+  const tgChatId = tgCfg.mainChatId;
   const sent=[];
   for(const item of offlineQueue){
     try{
@@ -3493,9 +3677,12 @@ window.openAdminMapPicker = function() {
       if(!isNaN(currLat) && !isNaN(currLng)) {
          adminPickerMapInstance.setCenter([currLat, currLng], 17);
       } else {
-         adminPickerMapInstance.geolocation.get({ provider: 'browser', mapStateAutoApply: true }).then(function (result) {
-           adminPickerMapInstance.setCenter(result.geoObjects.position, 16);
-         });
+         if (ymaps.geolocation) {
+           ymaps.geolocation.get({ provider: 'browser', mapStateAutoApply: true }).then(function (result) {
+             const pos = result?.geoObjects?.position || result?.geoObjects?.get?.(0)?.geometry?.getCoordinates?.();
+             if (pos && adminPickerMapInstance) adminPickerMapInstance.setCenter(pos, 16);
+           }).catch(() => {});
+         }
       }
     });
   } else if (adminPickerMapInstance) {
@@ -3568,6 +3755,7 @@ function toggleAiKeyModal() {
 }
 
 function saveQuickAiKey() {
+  if (!requireAdminRole()) return;
   const val = (document.getElementById('aiKeyQuickInput')?.value || '').trim();
   if (!val) {
     showToast(lang === 'uz' ? 'Kalitni kiriting' : 'Введите ключ', 'error');
@@ -3602,8 +3790,9 @@ function buildBusinessContext() {
   const now = new Date();
   const todayStr = now.toDateString();
   
+  const activeOrders = (state.orders || []).filter(o => o && o.status !== 'cancelled');
   // 1. Bugungi buyurtmalar
-  const todayOrders = (state.orders || []).filter(o => new Date(o.date).toDateString() === todayStr);
+  const todayOrders = activeOrders.filter(o => o.date && new Date(o.date).toDateString() === todayStr);
   const totalRev = todayOrders.reduce((s, o) => s + (o.total || 0), 0);
   let todayProfit = 0;
   todayOrders.forEach(o => { todayProfit += calculateOrderProfit(o); });
@@ -3642,7 +3831,7 @@ function buildBusinessContext() {
   
   // 3. Oxirgi 7 kunlik statistika
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-  const weekOrders = (state.orders || []).filter(o => new Date(o.date) >= sevenDaysAgo);
+  const weekOrders = activeOrders.filter(o => { const d = o.date ? new Date(o.date) : null; return d && !isNaN(d.getTime()) && d >= sevenDaysAgo; });
   const weekRev = weekOrders.reduce((s, o) => s + (o.total || 0), 0);
   
   const prodTotalsWeek = {};
@@ -3658,9 +3847,10 @@ function buildBusinessContext() {
   
   // 4. Nofaol mijozlar
   const clientLastOrder = {};
-  (state.orders || []).forEach(o => {
+  activeOrders.forEach(o => {
     const cid = o.clientId || o.client;
-    const orderDate = new Date(o.date);
+    const orderDate = o.date ? new Date(o.date) : null;
+    if (!orderDate || isNaN(orderDate.getTime())) return;
     if (!clientLastOrder[cid] || orderDate > new Date(clientLastOrder[cid])) {
       clientLastOrder[cid] = o.date;
     }
@@ -3702,7 +3892,7 @@ function buildBusinessContext() {
     aloqagaChiqishKerakBolganMijozlar: inactiveClients,
     engDaromadliMijozlar: (function(){
       const cp = {};
-      (state.orders||[]).forEach(o => {
+      activeOrders.forEach(o => {
         const cid = o.clientId || o.client;
         if (!cp[cid]) cp[cid] = { mijoz: o.client, jamiTushum: 0, sofFoyda: 0, buyurtmalar: 0 };
         cp[cid].jamiTushum += (o.total || 0);
@@ -3716,8 +3906,10 @@ function buildBusinessContext() {
     })(),
     oylikSofFoydaTahlili: (function(){
       const ms = {};
-      (state.orders||[]).forEach(o => {
+      activeOrders.forEach(o => {
+        if (!o.date) return;
         const d = new Date(o.date);
+        if (isNaN(d.getTime())) return;
         const k = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0');
         if (!ms[k]) ms[k] = { oy: k, tushum: 0, sofFoyda: 0, buyurtmalar: 0 };
         ms[k].tushum += (o.total || 0);
@@ -4057,7 +4249,7 @@ QOIDALAR:
     let voiceOrder = null;
     if (typeof extractAndApplyUiActions === 'function') {
       const uiRes = extractAndApplyUiActions(cleanText);
-      cleanText = uiRes.cleanText || cleanText;
+      cleanText = typeof uiRes.cleanText === 'string' ? uiRes.cleanText : cleanText;
       uiApplied = uiRes.applied || [];
       if (uiRes.blocked) {
         cleanText += (lang === 'uz' ? '\n\n🔒 _Eslatma: UI Dostup o\'chirilgan. Tepadagi "🎨 UI: OFF" tugmasini yoqing._' : '\n\n🔒 _Доступ к UI отключен. Нажмите "🎨 UI: OFF" сверху._');
@@ -4065,25 +4257,28 @@ QOIDALAR:
     }
     if (typeof extractAndApplyBizRules === 'function') {
       const rRes = extractAndApplyBizRules(cleanText);
-      cleanText = rRes.cleanText || cleanText;
+      cleanText = typeof rRes.cleanText === 'string' ? rRes.cleanText : cleanText;
       ruleApplied = rRes.applied || [];
     }
     if (typeof extractSimScenario === 'function') {
       const sRes = extractSimScenario(cleanText);
-      cleanText = sRes.cleanText || cleanText;
+      cleanText = typeof sRes.cleanText === 'string' ? sRes.cleanText : cleanText;
       simScenario = sRes.scenario || null;
     }
     if (typeof extractVoiceOrder === 'function') {
       const vRes = extractVoiceOrder(cleanText);
-      cleanText = vRes.cleanText || cleanText;
+      cleanText = typeof vRes.cleanText === 'string' ? vRes.cleanText : cleanText;
       voiceOrder = vRes.voiceOrder || null;
+    }
+    if (!String(cleanText || '').trim()) {
+      cleanText = lang === 'uz' ? '✅ Bajarildi.' : '✅ Выполнено.';
     }
     
     const botTime = new Date().toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit'});
     aiChatHistory.push({ role: 'bot', text: cleanText, uiApplied, ruleApplied, simScenario, voiceOrder, time: botTime });
     
     if (aiChatHistory.length > 20) aiChatHistory = aiChatHistory.slice(-20);
-    localStorage.setItem('aiChatHistory', JSON.stringify(aiChatHistory));
+    try { localStorage.setItem('aiChatHistory', JSON.stringify(aiChatHistory)); } catch (e) {}
     
     renderAiPage();
     const shouldAutoSpeak = (typeof aiAutoSpeak !== 'undefined' && aiAutoSpeak) || (typeof lastInputWasVoice !== 'undefined' && lastInputWasVoice);
@@ -4297,17 +4492,18 @@ function renderLabelModalContent() {
 
   selector.innerHTML = (o.items || []).map(item => {
     const count = currentLabelCounts[item.id] || 0;
-    const name = lang === 'uz' ? (item.nameUz || item.name) : item.name;
+    const name = escapeHTML(lang === 'uz' ? (item.nameUz || item.name) : item.name);
+    const safeItemId = escapeAttr(String(item.id || ''));
     return `
       <div style="display:flex;justify-content:space-between;align-items:center;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:6px;">
         <div>
           <div style="font-weight:700;font-size:13px;">${item.emoji || '🥗'} ${name}</div>
-          <div style="font-size:11px;color:var(--text3);">${lang==='uz'?'Jami vazn':'Общий вес'}: <b>${item.qty}${item.unit||'kg'}</b></div>
+          <div style="font-size:11px;color:var(--text3);">${lang==='uz'?'Jami vazn':'Общий вес'}: <b>${item.qty}${escapeHTML(item.unit||'kg')}</b></div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
-          <button class="btn btn-outline btn-sm" style="width:30px;height:30px;padding:0;font-size:16px;" onclick="updateLabelItemCount('${item.id}', -1)">−</button>
+          <button class="btn btn-outline btn-sm" style="width:30px;height:30px;padding:0;font-size:16px;" data-item-id="${safeItemId}" onclick="updateLabelItemCount(this.dataset.itemId, -1)">−</button>
           <span style="font-weight:800;font-size:14px;min-width:24px;text-align:center;">${count}</span>
-          <button class="btn btn-outline btn-sm" style="width:30px;height:30px;padding:0;font-size:16px;" onclick="updateLabelItemCount('${item.id}', 1)">+</button>
+          <button class="btn btn-outline btn-sm" style="width:30px;height:30px;padding:0;font-size:16px;" data-item-id="${safeItemId}" onclick="updateLabelItemCount(this.dataset.itemId, 1)">+</button>
         </div>
       </div>`;
   }).join('');
@@ -4333,13 +4529,13 @@ function renderLabelModalContent() {
             <span class="label-brand">🥗 TeeGu.PRO</span>
             <span class="label-badge">${lang === 'uz' ? 'TABIIY SALAT' : 'САЛАТЫ'}</span>
           </div>
-          <div class="label-product">${pName}</div>
-          ${pNameUz && pNameUz !== pName ? `<div class="label-product-uz">${pNameUz}</div>` : ''}
+          <div class="label-product">${escapeHTML(pName)}</div>
+          ${pNameUz && pNameUz !== pName ? `<div class="label-product-uz">${escapeHTML(pNameUz)}</div>` : ''}
           <div class="label-weight-row">
-            <span class="label-weight">${singleWeight} ${item.unit || 'kg'}</span>
+            <span class="label-weight">${singleWeight} ${escapeHTML(item.unit || 'kg')}</span>
             <span class="label-order">#${orderNum} ${count > 1 ? `(${c}/${count})` : ''}</span>
           </div>
-          <div class="label-info">👤 <b>${lang === 'uz' ? 'Do\'kon' : 'Клиент'}:</b> ${o.client}</div>
+          <div class="label-info">👤 <b>${lang === 'uz' ? 'Do\'kon' : 'Клиент'}:</b> ${escapeHTML(o.client||'')}</div>
           <div class="label-info">📅 <b>${lang === 'uz' ? 'Sana' : 'Дата'}:</b> ${dateStr}</div>
           <div class="label-info">⏱️ <b>${lang === 'uz' ? 'Yaroqlilik' : 'Срок годности'}:</b> 72 ${lang === 'uz' ? 'soat' : 'часа'} (+2°...+6°C)</div>
           <div class="label-barcode-wrap">
@@ -4362,7 +4558,7 @@ function renderLabelModalContent() {
 
 function printGeneratedLabels() {
   const preview = document.getElementById('labelPreviewArea');
-  if (!preview || !preview.innerHTML.trim()) {
+  if (!preview || !preview.querySelector || !preview.querySelector('.thermal-label')) {
     showToast(lang === 'uz' ? 'Chop etish uchun yorliqlar yo\'q' : 'Нет этикеток для печати', 'error');
     return;
   }
@@ -4396,7 +4592,7 @@ function getClientRiskStatus(client) {
     return { level: 'none', badge: '', desc: '', daysSince: null, avgInterval: null, ordersCount: 0, monthlyRisk: 0 };
   }
   const cId = String(client.id);
-  const orders = (state.orders || []).filter(o => String(o.clientId) === cId);
+  const orders = (state.orders || []).filter(o => o && o.status !== 'cancelled' && String(o.clientId) === cId);
   const validOrders = orders.filter(o => o.date && !isNaN(new Date(o.date).getTime()));
   if (!validOrders.length) {
     return {
@@ -4518,7 +4714,7 @@ function renderChurnRadar(levelFilter = currentRadarFilter) {
       <div class="radar-item" style="border-color:${borderClr};background:${bgClr};flex-wrap:wrap;">
         <div style="flex:1;min-width:180px;">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:2px;">
-            <span style="font-weight:800;font-size:14px;">${c.name || 'Mijoz'}</span>
+            <span style="font-weight:800;font-size:14px;">${escapeHTML(c.name || 'Mijoz')}</span>
             <span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;background:${isCrit?'rgba(247,90,90,0.2)':'rgba(255,152,0,0.2)'};color:${isCrit?'var(--danger)':'var(--orange)'};">${r.badge}</span>
           </div>
           <div style="font-size:11px;color:var(--text2);margin-bottom:2px;">${r.desc}</div>
@@ -4527,9 +4723,9 @@ function renderChurnRadar(levelFilter = currentRadarFilter) {
           </div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;">
-          ${c.phone ? `<a href="tel:${c.phone}" class="btn btn-outline btn-sm" style="padding:6px 10px;font-size:12px;" title="${lang==='uz'?'Qo\'ng\'iroq qilish':'Позвонить'}">📞</a>` : ''}
+          ${c.phone ? `<a href="tel:${escapeAttr(String(c.phone).replace(/[^\d+]/g, ''))}" class="btn btn-outline btn-sm" style="padding:6px 10px;font-size:12px;" title="${lang==='uz'?'Qo\'ng\'iroq qilish':'Позвонить'}">📞</a>` : ''}
           ${tgLink ? `<a href="${tgLink}" target="_blank" class="btn btn-outline btn-sm" style="padding:6px 10px;font-size:12px;" title="Telegram">💬</a>` : ''}
-          <button class="btn btn-primary btn-sm" style="padding:6px 12px;font-size:12px;" onclick="quickOrderForClient('${cId}')">
+          <button class="btn btn-primary btn-sm" style="padding:6px 12px;font-size:12px;" data-cid="${escapeAttr(cId)}" onclick="quickOrderForClient(this.dataset.cid)">
             📝 ${lang === 'uz' ? 'Buyurtma' : 'Заказ'}
           </button>
         </div>
@@ -4550,7 +4746,7 @@ let adminOptimizedRoute = null;
 
 function optimizeAdminDeliveryRoute() {
   const targetDate = state.deliveryDate || getLocalDateString(0);
-  const dayOrders = (state.orders || []).filter(o => o && o.date && o.status !== 'cancelled' && isDateMatching(o.date, targetDate));
+  const dayOrders = (state.orders || []).filter(o => o && o.date && o.status !== 'cancelled' && !o.delivered && o.status !== 'done' && isDateMatching(o.date, targetDate));
   if (!dayOrders.length) {
     showToast(lang === 'uz' ? "Tanlangan kunda yetkaziladigan buyurtmalar yo'q" : 'Нет заказов на выбранную дату', 'info');
     return;
@@ -4675,11 +4871,11 @@ function updateBroadcastTargetInfo() {
   const clientsWithTg = (state.clients || []).filter(c => c.tgId || c.chatId || c.telegramId);
 
   if (target === 'group') {
-    infoEl.innerHTML = `🏢 Asosiy guruhga yuboriladi (Chat ID: <b>${defaultGroupId}</b>)`;
+    infoEl.innerHTML = `🏢 Asosiy guruhga yuboriladi (Chat ID: <b>${escapeHTML(String(defaultGroupId))}</b>)`;
   } else if (target === 'clients') {
     infoEl.innerHTML = `👤 Bot orqali ulangan do'konlarga yuboriladi (Ulanganlar: <b>${clientsWithTg.length} ta</b>)`;
   } else {
-    infoEl.innerHTML = `👥 Asosiy guruhga (ID: ${defaultGroupId}) hamda botdagi ${clientsWithTg.length} ta do'konga yuboriladi`;
+    infoEl.innerHTML = `👥 Asosiy guruhga (ID: ${escapeHTML(String(defaultGroupId))}) hamda botdagi ${clientsWithTg.length} ta do'konga yuboriladi`;
   }
 }
 
@@ -4696,7 +4892,7 @@ function loadBroadcastTemplate(type) {
     const prodLines = (PRODUCTS || []).map(p => {
       const name = lang === 'uz' ? (p.nameUz || p.name) : p.name;
       const unit = p.unit || 'kg';
-      return `${p.emoji || '🥗'} <b>${name}</b> — ${fmt(p.price)} so'm / ${unit}`;
+      return `${p.emoji || '🥗'} <b>${escapeHTML(name)}</b> — ${fmt(p.price)} so'm / ${escapeHTML(unit)}`;
     }).join('\n');
 
     bodyInput.value = `Hurmatli hamkorlar va do'kon egalari!\nBugungi amaldagi ulgurji narxlarimiz bilan tanishing:\n\n${prodLines}\n\n✨ Barcha salatlarimiz 100% yangi va tabiiy masalliqlardan tayyorlangan.\n🚚 Yetkazib berish har kuni ertalab soat 09:00 dan boshlanadi.\n📞 Buyurtma uchun: ${state.settings.phone || '+998 ...'}`;
@@ -4704,7 +4900,7 @@ function loadBroadcastTemplate(type) {
     titleInput.value = `📢 DIQQAT: YANGILANGAN NARXLAR (${dateStr})`;
     const prodLines = (PRODUCTS || []).map(p => {
       const name = lang === 'uz' ? (p.nameUz || p.name) : p.name;
-      return `• ${p.emoji || '🥗'} ${name}: <b>${fmt(p.price)} so'm</b>`;
+      return `• ${p.emoji || '🥗'} ${escapeHTML(name)}: <b>${fmt(p.price)} so'm</b>`;
     }).join('\n');
 
     bodyInput.value = `Hurmatli qadrli do'kon egalari!\nXomashyo va bozor narxlari o'zgarishi munosabati bilan yangilangan narxlar kuchga kirdi:\n\n${prodLines}\n\nSifatli va mazali mahsulotlarni o'z vaqtida yetkazishda davom etamiz.\nHurmat bilan, TeeGu.PRO jamoasi 🥗`;
@@ -4731,8 +4927,8 @@ function updateBroadcastPreview() {
   }
 
   let previewHtml = '';
-  if (title) previewHtml += `<div style="font-weight:900;font-size:15px;margin-bottom:8px;color:var(--accent);">${title}</div>`;
-  if (body) previewHtml += `<div>${body}</div>`;
+  if (title) previewHtml += `<div style="font-weight:900;font-size:15px;margin-bottom:8px;color:var(--accent);">${escapeHTML(title)}</div>`;
+  if (body) previewHtml += `<div>${escapeHTML(body).replace(/\n/g, '<br>')}</div>`;
   previewBox.innerHTML = previewHtml;
 }
 
@@ -4778,7 +4974,7 @@ async function sendTelegramBroadcast() {
     return;
   }
 
-  const fullText = `<b>${title}</b>\n\n${body}`;
+  const fullText = `<b>${escapeHTML(title || '')}</b>\n\n${body || ''}`;
 
   sendBtn.disabled = true;
   sendBtn.innerHTML = '📤 Yuborilmoqda...';
@@ -5028,14 +5224,14 @@ function quickAdjustStock(prodId, delta, customReason) {
     ? firebase.firestore.FieldValue.increment(d)
     : newVal;
 
-  try {
-    db.collection('products').doc(String(p.id)).update({
-      stock: incVal,
-      minStock: getProductMinStock(p)
-    });
-  } catch (e) {
-    try { db.collection('products').doc(String(p.id)).set({ stock: newVal, minStock: getProductMinStock(p) }, { merge: true }); } catch (e2) {}
-  }
+  const ownMinStock = (p.minStock !== undefined && p.minStock !== null && p.minStock !== '' && !isNaN(Number(p.minStock))) ? Number(p.minStock) : 5;
+  const prodRef = db.collection('products').doc(String(p.id));
+  Promise.resolve(prodRef.update({
+    stock: incVal,
+    minStock: ownMinStock
+  })).catch(() => {
+    try { prodRef.set({ stock: newVal, minStock: ownMinStock }, { merge: true }); } catch (e2) {}
+  });
 
   logWarehouseMovement([{
     productId: p.id,
@@ -5098,7 +5294,8 @@ function saveWarehouseBatch() {
     const incVal = (wasTracked && typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue && firebase.firestore.FieldValue.increment)
       ? firebase.firestore.FieldValue.increment(addQty)
       : newVal;
-    batch.update(ref, { stock: incVal, minStock: getProductMinStock(p) });
+    const ownMinStock = (p.minStock !== undefined && p.minStock !== null && p.minStock !== '' && !isNaN(Number(p.minStock))) ? Number(p.minStock) : 5;
+    batch.update(ref, { stock: incVal, minStock: ownMinStock });
 
     logs.push({
       productId: p.id,
@@ -5206,6 +5403,22 @@ function saveWarehouseEdit() {
   renderProductsSettings();
   try { renderDashboard(); } catch (e) {}
   showToast('✅ Sklad yangilandi', 'success');
+}
+
+function syncWarehouseLogsFromRemote(remoteLogs) {
+  if (!Array.isArray(remoteLogs)) return;
+  const seen = new Set();
+  const merged = [];
+  [...remoteLogs, ...(warehouseLogs || [])].forEach(entry => {
+    if (!entry) return;
+    const key = `${entry.id || ''}|${entry.date || ''}|${entry.productId || ''}|${entry.delta || ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(entry);
+  });
+  merged.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+  warehouseLogs = merged.slice(0, 40);
+  try { localStorage.setItem('teegu_wh_logs', JSON.stringify(warehouseLogs)); } catch (e) {}
 }
 
 function logWarehouseMovement(entries) {
@@ -5346,11 +5559,27 @@ function initAiUiController() {
   }
 }
 
+let appliedThemeVarKeys = new Set();
+
 function syncUiConfigFromRemote(remoteCfg) {
   if (!remoteCfg || typeof remoteCfg !== 'object') return;
   const remoteTs = Number(remoteCfg.updatedAt) || 0;
   const localTs = Number(aiUiConfig.updatedAt) || 0;
   if (remoteTs >= localTs || !localTs) {
+    const oldRenames = (aiUiConfig && aiUiConfig.renames) || {};
+    const newRenames = (remoteCfg && remoteCfg.renames) || {};
+    Object.keys(oldRenames).forEach(sel => {
+      if (!newRenames[sel] && ORIGINAL_UI_TEXTS[sel] !== undefined) {
+        try {
+          const el = document.querySelector(sel);
+          if (el) {
+            const tSpan = el.querySelector && el.querySelector('.t');
+            if (tSpan) tSpan.textContent = ORIGINAL_UI_TEXTS[sel];
+            else el.textContent = ORIGINAL_UI_TEXTS[sel];
+          }
+        } catch (e) {}
+      }
+    });
     aiUiConfig = { ...cloneUiConfig(DEFAULT_UI_CONFIG), ...cloneUiConfig(remoteCfg) };
     try { localStorage.setItem('teegu_ui_config', JSON.stringify(aiUiConfig)); } catch (e) {}
     applySavedUiConfig();
@@ -5557,6 +5786,16 @@ function applyUiActions(actions) {
       try { showPage(String(act.page)); } catch (e) {}
       applied.push(`Sahifa ochildi: ${act.page}`);
     } else if (t === 'reset_ui') {
+      Object.keys(ORIGINAL_UI_TEXTS).forEach(sel => {
+        try {
+          const el = document.querySelector(sel);
+          if (el) {
+            const tSpan = el.querySelector && el.querySelector('.t');
+            if (tSpan) tSpan.textContent = ORIGINAL_UI_TEXTS[sel];
+            else el.textContent = ORIGINAL_UI_TEXTS[sel];
+          }
+        } catch (e) {}
+      });
       aiUiConfig = { ...cloneUiConfig(DEFAULT_UI_CONFIG), aiUiAccess: aiUiConfig.aiUiAccess !== false };
       applied.push(`Barcha interfeys sozlamalari asl holiga qaytarildi`);
       break;
@@ -5619,10 +5858,24 @@ function applySavedUiConfig() {
   const cssLines = [];
 
   // Theme vars
-  const themeEntries = Object.entries(cfg.themeVars || {});
+  const themeVarsObj = cfg.themeVars || {};
+  const themeEntries = Object.entries(themeVarsObj);
+  if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style && typeof document.documentElement.style.removeProperty === 'function') {
+    appliedThemeVarKeys.forEach(oldKey => {
+      if (!(oldKey in themeVarsObj)) {
+        document.documentElement.style.removeProperty(oldKey);
+        appliedThemeVarKeys.delete(oldKey);
+      }
+    });
+    if (!(cfg.layout && cfg.layout.radius)) {
+      document.documentElement.style.removeProperty('--r');
+      document.documentElement.style.removeProperty('--r2');
+    }
+  }
   const rootRules = [];
   themeEntries.forEach(([k, v]) => {
     rootRules.push(`${k}: ${v} !important;`);
+    appliedThemeVarKeys.add(k);
     if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
       document.documentElement.style.setProperty(k, v);
     }
@@ -5678,7 +5931,9 @@ function applySavedUiConfig() {
 }
 
 function applyTabOrder() {
-  const order = aiUiConfig && Array.isArray(aiUiConfig.tabOrder) ? aiUiConfig.tabOrder : null;
+  const order = (aiUiConfig && Array.isArray(aiUiConfig.tabOrder) && aiUiConfig.tabOrder.length)
+    ? aiUiConfig.tabOrder
+    : (typeof PAGE_ORDER !== 'undefined' ? PAGE_ORDER : null);
   if (!order || typeof document === 'undefined') return;
   const bar = document.getElementById('tabsBar');
   if (!bar || !bar.children || typeof bar.appendChild !== 'function') return;
@@ -5700,10 +5955,12 @@ function applySavedUiRenames() {
     try {
       const el = document.querySelector(sel);
       if (!el) return;
+      const tSpan = el.querySelector && el.querySelector('.t');
+      const targetEl = tSpan || el;
       if (!ORIGINAL_UI_TEXTS[sel]) {
-        ORIGINAL_UI_TEXTS[sel] = el.textContent || el.innerText || '';
+        ORIGINAL_UI_TEXTS[sel] = targetEl.textContent || targetEl.innerText || '';
       }
-      el.textContent = val;
+      targetEl.textContent = val;
     } catch (e) {}
   });
 }
@@ -5772,7 +6029,11 @@ function undoLastUiChange() {
     if (!prevRenames[sel] && ORIGINAL_UI_TEXTS[sel] !== undefined) {
       try {
         const el = document.querySelector(sel);
-        if (el) el.textContent = ORIGINAL_UI_TEXTS[sel];
+        if (el) {
+          const tSpan = el.querySelector && el.querySelector('.t');
+          if (tSpan) tSpan.textContent = ORIGINAL_UI_TEXTS[sel];
+          else el.textContent = ORIGINAL_UI_TEXTS[sel];
+        }
       } catch (e) {}
     }
   });
@@ -5791,7 +6052,11 @@ function resetUiConfig() {
   Object.keys(ORIGINAL_UI_TEXTS).forEach(sel => {
     try {
       const el = document.querySelector(sel);
-      if (el) el.textContent = ORIGINAL_UI_TEXTS[sel];
+      if (el) {
+        const tSpan = el.querySelector && el.querySelector('.t');
+        if (tSpan) tSpan.textContent = ORIGINAL_UI_TEXTS[sel];
+        else el.textContent = ORIGINAL_UI_TEXTS[sel];
+      }
     } catch (e) {}
   });
   if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style && typeof document.documentElement.style.removeProperty === 'function') {
@@ -5928,6 +6193,10 @@ function getEffectiveSpeechLang(text) {
     const cyrCount = (String(text || '').match(/[а-яА-ЯёЁ]/g) || []).length;
     const latCount = (String(text || '').match(/[a-zA-Z]/g) || []).length;
     return cyrCount > latCount * 2 && cyrCount > 6 ? 'ru' : 'uz';
+  }
+  if (aiVoiceLang === 'ru-RU') {
+    const uzMarkers = /\b(bugun|ertaga|qarz|foyda|buyurtma|mijoz|salat|jami|so'm|yaxshi|assalomu|salom|rahmat|iltimos)\b/i;
+    return uzMarkers.test(String(text || '')) ? 'uz' : 'ru';
   }
   return detected;
 }
@@ -6370,7 +6639,7 @@ async function transcribeAudioWithGemini(blob, recLang) {
   const rawMime = String(blob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
   const mimeType = rawMime === 'audio/mp4' ? 'audio/m4a' : (rawMime || 'audio/webm');
   const vocab = [];
-  (state.products || []).slice(0, 25).forEach(p => { if (p?.name) vocab.push(p.name); if (p?.nameUz) vocab.push(p.nameUz); });
+  (PRODUCTS || []).slice(0, 25).forEach(p => { if (p?.name) vocab.push(p.name); if (p?.nameUz) vocab.push(p.nameUz); });
   (state.clients || []).slice(0, 40).forEach(c => { if (c?.name) vocab.push(c.name); });
   vocab.push('naqd', 'klik', 'qarz', 'konsignatsiya', "so'm", 'kg');
 
@@ -6652,7 +6921,8 @@ function renderSimCardHtml(s) {
   const newProf = Math.round(Number(s.newProfit) || 0);
   const diffProf = newProf - oldProf;
   const isPos = diffProf >= 0;
-  const beDrop = s.breakEvenDropPct !== undefined ? Number(s.breakEvenDropPct) : null;
+  const rawBe = (s.breakEvenDropPct !== undefined && s.breakEvenDropPct !== null && s.breakEvenDropPct !== '') ? parseFloat(String(s.breakEvenDropPct)) : NaN;
+  const beDrop = Number.isFinite(rawBe) ? rawBe : null;
   return `
     <div class="ai-sim-card">
       <div style="font-weight:800;font-size:13px;color:var(--accent2);">📊 ${escapeHTML(s.title || (lang==='uz'?'What-If Simulyatsiya':'Сценарий «Что если»'))}</div>
@@ -6886,9 +7156,8 @@ function getClientUnpaidDebtInfo(clientId, ordersList) {
   let oldestUnpaidDays = 0;
   const now = Date.now();
   (ordersList || []).forEach(o => {
-    if (!o || o.status === 'cancelled' || o.debtPaid) return;
+    if (!o || !isDebtOrder(o)) return;
     if (String(o.clientId) !== String(clientId)) return;
-    if (o.payment !== 'консигнация' && o.payment !== 'Qarz') return;
     const rem = Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0));
     if (rem > 0) {
       unpaidTotal += rem;
@@ -6907,7 +7176,7 @@ function evaluateOrderBusinessRules(opts = {}) {
   const matchedRules = [];
   let largeOrderAlertKg = null;
 
-  const isCredit = payment === 'консигнация' || payment === 'Qarz';
+  const isCredit = isConsignmentPayment(payment);
   const totalQty = items.reduce((s, i) => s + (Number(i.qty) || 0), 0);
   const totalKg = items.filter(i => !i.unit || !['шт', 'sht', 'dona', 'ta'].includes(String(i.unit).toLowerCase()))
     .reduce((s, i) => s + (Number(i.qty) || 0), 0) || totalQty;
@@ -6973,7 +7242,9 @@ function applyBizRuleOperation(op) {
   }
   if (action === 'remove') {
     const before = aiBusinessRules.length;
-    aiBusinessRules = aiBusinessRules.filter(r => String(r.id) !== String(op.id) && r.type !== op.type);
+    aiBusinessRules = op.id
+      ? aiBusinessRules.filter(r => String(r.id) !== String(op.id))
+      : aiBusinessRules.filter(r => r.type !== op.type);
     return before !== aiBusinessRules.length ? `Qoida o'chirildi: ${op.id || op.type}` : null;
   }
   if (action === 'toggle') {
@@ -7108,8 +7379,8 @@ function renderAiRulesModal() {
         <div style="font-size:10px;color:var(--text3);margin-top:2px;">Tur: ${escapeHTML(r.type)}</div>
       </div>
       <div style="display:flex;gap:5px;flex-shrink:0;">
-        <button class="chip" style="margin:0;padding:4px 8px;font-size:11px;" onclick="toggleBusinessRule('${escapeAttr(r.id)}')">${r.enabled ? 'O\'chirish' : 'Yoqish'}</button>
-        <button class="chip" style="margin:0;padding:4px 8px;font-size:11px;color:var(--danger);" onclick="deleteBusinessRule('${escapeAttr(r.id)}')">✕</button>
+        <button class="chip" style="margin:0;padding:4px 8px;font-size:11px;" data-rule-id="${escapeAttr(String(r.id))}" onclick="toggleBusinessRule(this.dataset.ruleId)">${r.enabled ? 'O\'chirish' : 'Yoqish'}</button>
+        <button class="chip" style="margin:0;padding:4px 8px;font-size:11px;color:var(--danger);" data-rule-id="${escapeAttr(String(r.id))}" onclick="deleteBusinessRule(this.dataset.ruleId)">✕</button>
       </div>
     </div>
   `).join('');
@@ -7136,12 +7407,15 @@ function getNextPendingDeliveryOrder() {
   const today = new Date().toDateString();
   let pending = (state.orders || []).filter(o => o && o.date && new Date(o.date).toDateString() === today && !o.delivered && o.status !== 'done' && o.status !== 'cancelled');
   if (!pending.length) return null;
-  if (typeof adminOptimizedRoute !== 'undefined' && adminOptimizedRoute && Array.isArray(adminOptimizedRoute.sortedOrders)) {
+  if (typeof adminOptimizedRoute !== 'undefined' && adminOptimizedRoute && Array.isArray(adminOptimizedRoute.sortedOrders) && (!adminOptimizedRoute.date || isDateMatching(adminOptimizedRoute.date, getLocalDateString(0)))) {
     const rankMap = new Map();
-    adminOptimizedRoute.sortedOrders.forEach((so, idx) => rankMap.set(String(so.id), idx));
-    pending = pending.slice().sort((a, b) => {
-      const ra = rankMap.has(String(a.id)) ? rankMap.get(String(a.id)) : 9999;
-      const rb = rankMap.has(String(b.id)) ? rankMap.get(String(b.id)) : 9999;
+    adminOptimizedRoute.sortedOrders.forEach((so, idx) => rankMap.set(String(so.id), { idx, stepNum: so.stepNum }));
+    pending = pending.slice().map(o => {
+      const info = rankMap.get(String(o.id));
+      return info && info.stepNum ? { ...o, stepNum: info.stepNum } : o;
+    }).sort((a, b) => {
+      const ra = rankMap.has(String(a.id)) ? rankMap.get(String(a.id)).idx : 9999;
+      const rb = rankMap.has(String(b.id)) ? rankMap.get(String(b.id)).idx : 9999;
       return ra - rb;
     });
   }
@@ -7163,7 +7437,7 @@ function replaceSpokenNumberWords(normText) {
     .replace(/,/g, '.');
 
   // 1. Fractions / Halves phrases
-  out = out.replace(/\bpoltora\b|\bpoltory\b/gi, '1.5');
+  out = out.replace(/\bpoltora\b|\bpoltory\b|\bpoltori\b/gi, '1.5');
   out = out.replace(/\bpolkilo\b|\bpolovina\b/gi, '0.5');
   out = out.replace(/\b(\d+(?:\.\d+)?)\s+(?:s\s+polovinoy|s\s+polovino[yi])\b/gi, (_, n) => String(parseFloat(n) + 0.5));
   out = out.replace(/\b(\d+(?:\.\d+)?)\s+yarim\b/gi, (_, n) => String(parseFloat(n) + 0.5));
@@ -7186,7 +7460,7 @@ function replaceSpokenNumberWords(normText) {
     "odinnadsat": 11, "odinnadtsat": 11,
     "dvenadsat": 12, "dvenadtsat": 12,
     "trinadsat": 13, "trinadtsat": 13,
-    "chetyrnadsat": 14, "chetyrnadtsat": 14,
+    "chetyrnadsat": 14, "chetyrnadtsat": 14, "chetirnadsat": 14, "chetirnadtsat": 14,
     "pyatnadsat": 15, "pyatnadtsat": 15,
     "shestnadsat": 16, "shestnadtsat": 16,
     "semnadsat": 17, "semnadtsat": 17,
@@ -7199,7 +7473,7 @@ function replaceSpokenNumberWords(normText) {
     "bir": 1, "bitta": 1, "odin": 1, "odna": 1,
     "ikki": 2, "ikkita": 2, "dva": 2, "dve": 2,
     "uch": 3, "uchta": 3, "tri": 3,
-    "to'rt": 4, "tort": 4, "to'rtta": 4, "tortta": 4, "chetyre": 4,
+    "to'rt": 4, "tort": 4, "to'rtta": 4, "tortta": 4, "chetyre": 4, "chetire": 4,
     "besh": 5, "beshta": 5, "pyat": 5,
     "olti": 6, "oltita": 6, "shest": 6,
     "yetti": 7, "yettita": 7, "sem": 7,
@@ -7274,7 +7548,9 @@ function parseVoiceOrderCommand(rawTranscript) {
   const norm = replaceSpokenNumberWords(
     translitCyrToLat(original)
       .replace(/[ʻ’`‘]/g, "'")
+      .replace(/(\d),(\d)/g, '$1.$2')
       .replace(/[^\w\s'.]/g, ' ')
+      .replace(/(?<!\d)\.|\.(?!\d)/g, ' ')
       .replace(/\s+/g, ' ')
   );
 
@@ -7322,23 +7598,34 @@ function parseVoiceOrderCommand(rawTranscript) {
     return { prod: p, stems: Array.from(stems) };
   });
 
+  const usedQtyIndices = new Set();
+  let lastMatchedProdId = null;
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i].replace(/'/g, '');
     const matchedProdEntry = prodList.find(entry => entry.stems.some(st => tok.startsWith(st) || tok.includes(st)));
-    if (!matchedProdEntry) continue;
+    if (!matchedProdEntry) {
+      if (!unitTokens.has(tok)) lastMatchedProdId = null;
+      continue;
+    }
     const p = matchedProdEntry.prod;
+    if (lastMatchedProdId === p.id) continue;
+    lastMatchedProdId = p.id;
 
     // Look back 1-3 tokens for quantity number (skipping unit words like kg/sht)
     let qty = null;
     for (let back = 1; back <= 3 && (i - back) >= 0; back++) {
-      const prevTok = tokens[i - back];
+      const idx = i - back;
+      const prevTok = tokens[idx];
       if (unitTokens.has(prevTok)) continue;
+      if (usedQtyIndices.has(idx)) break;
       if (/^\d+(?:\.\d+)?$/.test(prevTok)) {
         qty = parseFloat(prevTok);
-        if (back + 1 <= 4 && (i - back - 1) >= 0) {
+        usedQtyIndices.add(idx);
+        if (back + 1 <= 4 && (i - back - 1) >= 0 && !usedQtyIndices.has(i - back - 1)) {
           const prevTok2 = tokens[i - back - 1];
           if (/^(?:10|20|30|40|50|60|70|80|90|100)$/.test(prevTok2) && qty < 10) {
             qty = parseFloat(prevTok2) + qty;
+            usedQtyIndices.add(i - back - 1);
           }
         }
         break;
@@ -7346,12 +7633,14 @@ function parseVoiceOrderCommand(rawTranscript) {
       break;
     }
     // Or look ahead 1 token if spoken like "funchoza 5 kg"
-    if (qty === null && (i + 1) < tokens.length && /^\d+(?:\.\d+)?$/.test(tokens[i + 1])) {
+    if (qty === null && (i + 1) < tokens.length && !usedQtyIndices.has(i + 1) && /^\d+(?:\.\d+)?$/.test(tokens[i + 1])) {
       qty = parseFloat(tokens[i + 1]);
-      if ((i + 2) < tokens.length && /^\d+(?:\.\d+)?$/.test(tokens[i + 2])) {
+      usedQtyIndices.add(i + 1);
+      if ((i + 2) < tokens.length && !usedQtyIndices.has(i + 2) && /^\d+(?:\.\d+)?$/.test(tokens[i + 2])) {
         const next2 = parseFloat(tokens[i + 2]);
         if (qty >= 10 && next2 < 10) {
           qty += next2;
+          usedQtyIndices.add(i + 2);
         }
       }
     }
@@ -7416,7 +7705,7 @@ function renderDriveModeNextStop() {
   const cleanPhone = String(phone).replace(/[^\d+]/g, '');
   const coords = getOrderLatLng(nextOrd);
   const etaMins = Number(document.getElementById('driveEtaSelect')?.value || 15) || 15;
-  const clientDebt = (state.orders || []).filter(o => o && o.status !== 'cancelled' && !o.debtPaid && String(o.clientId) === String(nextOrd.clientId) && (o.payment === 'консигнация' || o.payment === 'Qarz'))
+  const clientDebt = (state.orders || []).filter(o => o && isDebtOrder(o) && String(o.clientId) === String(nextOrd.clientId))
     .reduce((s, o) => s + Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0)), 0);
   const itemsStr = (nextOrd.items || []).map(i => `${i.emoji || '🥗'} ${i.qty}${i.unit || 'кг'}`).join(' · ');
   const smsBody = encodeURIComponent(lang === 'uz'
@@ -7437,7 +7726,7 @@ function renderDriveModeNextStop() {
       <div class="drive-big-grid">
         ${coords
           ? `<a class="drive-big-btn nav" href="${navUrl}" target="_blank">🧭 Navigator</a>`
-          : `<button class="drive-big-btn nav" onclick="openCoordModal('${escapeAttr(String(nextOrd.clientId || ''))}')">📍 Xarita belgilash</button>`}
+          : `<button class="drive-big-btn nav" data-cid="${escapeAttr(String(nextOrd.clientId || ''))}" onclick="openCoordModal(this.dataset.cid)">📍 Xarita belgilash</button>`}
         <button class="drive-big-btn eta" onclick="sendOnMyWayNotification('${oId}')">📲 Yo'ldaman (~${etaMins}d)</button>
         ${cleanPhone
           ? `<a class="drive-big-btn sms" href="sms:${escapeAttr(cleanPhone)}?body=${smsBody}">💬 SMS</a>`
@@ -7627,7 +7916,8 @@ function onDriveParsedClientChange(clientId) {
 let isDriveOrderSubmitting = false;
 async function confirmDriveVoiceOrder(sendToForm = false) {
   if (!sendToForm && isDriveOrderSubmitting) return false;
-  const selId = document.getElementById('driveParsedClientSelect')?.value || currentDriveParsedOrder?.clientId;
+  const driveModalOpen = document.getElementById('driveModeModal')?.classList?.contains?.('open');
+  const selId = (driveModalOpen ? document.getElementById('driveParsedClientSelect')?.value : '') || currentDriveParsedOrder?.clientId;
   const cl = (state.clients || []).find(c => String(c.id) === String(selId));
   if (!cl) {
     showToast('⚠️ Avval mijozni tanlang', 'error');
@@ -7664,6 +7954,8 @@ async function confirmDriveVoiceOrder(sendToForm = false) {
     });
     const payPill = Array.from(document.querySelectorAll('.payment-pills .pill')).find(el => el.dataset?.pay === payment);
     if (payPill && typeof selectPayment === 'function') selectPayment(payPill);
+    const prevBox = document.getElementById('driveVoiceParsedPreview');
+    if (prevBox) prevBox.innerHTML = '';
     updateSummary();
     showToast('✏️ Buyurtma formaga o\'tkazildi', 'info');
     return true;
@@ -7760,14 +8052,25 @@ function resolveChatVoiceOrderDraft(msgIdx) {
   const m = Array.isArray(aiChatHistory) ? aiChatHistory[msgIdx] : null;
   if (!m || !m.voiceOrder) return null;
   const vo = m.voiceOrder;
-  const cl = (state.clients || []).find(c =>
-    (vo.clientId && String(c.id) === String(vo.clientId)) ||
-    (vo.clientName && translitCyrToLat(c.name).includes(translitCyrToLat(vo.clientName)))
-  ) || null;
+  const cl = (state.clients || []).find(c => {
+    if (!c) return false;
+    if (vo.clientId && String(c.id) === String(vo.clientId)) return true;
+    if (!vo.clientName || !c.name) return false;
+    const cn = translitCyrToLat(c.name);
+    const vn = translitCyrToLat(vo.clientName);
+    return cn.includes(vn) || vn.includes(cn);
+  }) || null;
   const items = (vo.items || []).map(it => {
-    const p = (PRODUCTS || []).find(x => String(x.id) === String(it.id) || translitCyrToLat(x.name).includes(translitCyrToLat(it.id || '')));
+    const rawNeedle = translitCyrToLat(String(it.id || it.name || '')).trim();
+    const p = (PRODUCTS || []).find(x => {
+      if (!x) return false;
+      if (it.id && String(x.id) === String(it.id)) return true;
+      if (rawNeedle.length < 2) return false;
+      return translitCyrToLat(x.name || '').includes(rawNeedle) || translitCyrToLat(x.nameUz || '').includes(rawNeedle);
+    });
     if (!p) return null;
-    const price = (cl && cl.customPrices && cl.customPrices[p.id]) ? Number(cl.customPrices[p.id]) : (Number(p.price) || 0);
+    const cp = cl?.customPrices?.[p.id];
+    const price = (cp !== undefined && cp !== null && cp !== '') ? Number(cp) : (Number(p.price) || 0);
     return {
       id: p.id, name: p.name || '', nameUz: p.nameUz || p.name || '',
       emoji: p.emoji || '🥗', qty: Number(it.qty) || 0, price, unit: p.unit || 'кг'

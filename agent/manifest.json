@@ -2,7 +2,7 @@
   "name": "TeeGu Agent",
   "short_name": "TeeGu Agent",
   "description": "TeeGu agentlari uchun mobil ilova",
-  "id": "/TeeGuPRO/agent",
+  "id": "./",
   "start_url": "./index.html",
   "display": "standalone",
   "scope": "./",
@@ -12,7 +12,7 @@
   "icons": [
     {
       "src": "./agent-icon.png",
-      "sizes": "192x192 512x512 1024x1024",
+      "sizes": "1024x1024",
       "type": "image/png",
       "purpose": "any maskable"
     }

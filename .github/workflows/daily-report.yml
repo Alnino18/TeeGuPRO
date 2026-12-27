@@ -19,5 +19,15 @@ jobs:
           node-version: '20'
 
       - name: Kunlik hisobotni Telegramga yuborish
-        run: node scripts/send-daily-report.js
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            node scripts/send-daily-report.js --force
+          else
+            node scripts/send-daily-report.js
+          fi
 

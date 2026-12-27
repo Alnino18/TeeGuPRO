@@ -59,6 +59,39 @@ try {
 let UNPAID_ORDERS = [];
 
 let loggedAgentName = localStorage.getItem('agentAuth') || null;
+let agentUnsubs = [];
+let agentOrdersUnsub = null;
+let isAgentOrderSubmitting = false;
+let agentLastClientId = null;
+let agentMapInitializing = false;
+let pendingAgentLat = null;
+let pendingAgentLng = null;
+let agentAppliedThemeVarKeys = new Set();
+let agentToastTimer = null;
+
+function isAgentCreditPayment(p) {
+  return ['консигнация', 'qarz', 'nasiya', 'долг'].includes(String(p || '').trim().toLowerCase());
+}
+
+function escapeAttr(str) {
+  return escapeHTML(str);
+}
+
+function getAgentOrdersCacheKey() {
+  return loggedAgentName ? `teegu_cached_agent_orders_${loggedAgentName}` : 'teegu_cached_agent_orders';
+}
+
+function stopListeners() {
+  agentUnsubs.forEach(fn => { try { if (typeof fn === 'function') fn(); } catch (e) {} });
+  agentUnsubs = [];
+  agentOrdersUnsub = null;
+}
+
+function populateAgentClientDatalist() {
+  const list = document.getElementById('clientList');
+  if (!list) return;
+  list.innerHTML = (CLIENTS || []).map(c => `<option value="${escapeAttr((c.name || '') + (c.phone ? ' — ' + c.phone : ''))}"></option>`).join('');
+}
 
 db.collection('settings').doc('main').onSnapshot(snap => {
   if (snap.exists) {
@@ -78,7 +111,7 @@ db.collection('agents').onSnapshot(snap => {
   allAgents = snap.docs.map(d => d.data());
   const select = document.getElementById('agentSelect');
   if(select) {
-    select.innerHTML = '<option value="">-- Tanlang --</option>' + allAgents.map(a => `<option value="${a.name}">${a.name}</option>`).join('');
+    select.innerHTML = '<option value="">-- Tanlang --</option>' + allAgents.map(a => `<option value="${escapeAttr(a.name||'')}">${escapeHTML(a.name||'')}</option>`).join('');
   }
 }, err => {
   alert("Firebase xatosi: " + err.message + "\nIltimos, Firebase Rules'da agents uchun ruxsat borligini tekshiring.");
@@ -143,31 +176,56 @@ function login() {
 }
 
 function logout() {
+  stopListeners();
   localStorage.removeItem('agentAuth');
   loggedAgentName = null;
+  myOrders = [];
+  cart = {};
+  currentLat = null;
+  currentLng = null;
+  pendingAgentLat = null;
+  pendingAgentLng = null;
+  agentLastClientId = null;
+  const pinEl = document.getElementById('agentPin');
+  if (pinEl) pinEl.value = '';
   showLoginScreen();
 }
 
 function startListeners() {
   if(!loggedAgentName) return;
+  stopListeners();
+
+  // Pre-render cached state immediately for offline startup
+  try {
+    const cachedAgentOrders = JSON.parse(localStorage.getItem(getAgentOrdersCacheKey()) || localStorage.getItem('teegu_cached_agent_orders') || 'null');
+    if (Array.isArray(cachedAgentOrders) && cachedAgentOrders.length) {
+      myOrders = cachedAgentOrders;
+      renderHistory();
+    }
+  } catch (e) {}
+  try { populateAgentClientDatalist(); } catch (e) {}
+  try { renderProducts(); } catch (e) {}
   
   // Listen for products
-  db.collection('products').onSnapshot(snap => {
-    PRODUCTS = snap.docs.map(d => {
-      const data = d.data();
-      if (!data.id) data.id = d.id;
-      return data;
-    }).filter(Boolean).sort((a,b) => (a.order ?? 999) - (b.order ?? 999));
-    try {
-      localStorage.setItem('teegu_cached_products', JSON.stringify(PRODUCTS));
-    } catch (e) {}
+  agentUnsubs.push(db.collection('products').onSnapshot(snap => {
+    if (!snap.empty) {
+      PRODUCTS = snap.docs.map(d => {
+        const data = d.data();
+        if (!data.id) data.id = d.id;
+        return data;
+      }).filter(Boolean).sort((a,b) => (a.order ?? 999) - (b.order ?? 999));
+      try {
+        localStorage.setItem('teegu_cached_products', JSON.stringify(PRODUCTS));
+      } catch (e) {}
+    }
     renderProducts();
   }, err => {
     console.warn("Agent products listener error (using cached):", err.message);
-  });
+    renderProducts();
+  }));
   
   // Listen for clients
-  db.collection('clients').onSnapshot(snap => {
+  agentUnsubs.push(db.collection('clients').onSnapshot(snap => {
     CLIENTS = snap.docs.map(d => {
       const data = d.data();
       if (!data.id) data.id = d.id;
@@ -176,40 +234,41 @@ function startListeners() {
     try {
       localStorage.setItem('teegu_cached_clients_list', JSON.stringify(CLIENTS));
     } catch (e) {}
-    const list = document.getElementById('clientList');
-    if (list) list.innerHTML = CLIENTS.map(c => `<option value="${c.name}${c.phone ? ' — ' + c.phone : ''}"></option>`).join('');
+    populateAgentClientDatalist();
   }, err => {
     console.warn("Agent clients listener error (using cached):", err.message);
-  });
+    populateAgentClientDatalist();
+  }));
   
   // Listen for agent's recent orders
-  db.collection('orders')
+  agentOrdersUnsub = db.collection('orders')
     .where('agent', '==', loggedAgentName)
     .onSnapshot(snap => {
       myOrders = snap.docs.map(d => d.data());
-      // sort manually to avoid requiring Firestore composite index
-      myOrders.sort((a,b) => b.id - a.id);
+      myOrders.sort((a,b) => new Date(b.date || 0) - new Date(a.date || 0) || (Number(b.id) || 0) - (Number(a.id) || 0));
       try {
+        localStorage.setItem(getAgentOrdersCacheKey(), JSON.stringify(myOrders));
         localStorage.setItem('teegu_cached_agent_orders', JSON.stringify(myOrders));
       } catch (e) {}
       renderHistory();
     }, err => {
       console.warn("Orders listener error (using cached):", err.message);
       try {
-        const cached = JSON.parse(localStorage.getItem('teegu_cached_agent_orders') || 'null');
+        const cached = JSON.parse(localStorage.getItem(getAgentOrdersCacheKey()) || localStorage.getItem('teegu_cached_agent_orders') || 'null');
         if (Array.isArray(cached) && cached.length) {
           myOrders = cached;
           renderHistory();
         }
       } catch (e) {}
     });
+  agentUnsubs.push(agentOrdersUnsub);
 
   // Track unpaid credit orders for dynamic business rule enforcement
-  db.collection('orders')
+  agentUnsubs.push(db.collection('orders')
     .where('debtPaid', '==', false)
     .onSnapshot(snap => {
       UNPAID_ORDERS = snap.docs.map(d => d.data());
-    }, () => {});
+    }, () => {}));
 }
 
 function switchTab(tab) {
@@ -230,15 +289,30 @@ function onClientSelectChange() {
     const s = c.name + (c.phone ? ' — ' + c.phone : '');
     return s === clientInput || c.name === clientInput;
   });
-  if (found) {
-    if (found.address && !document.getElementById('orderAddress').value) {
-      document.getElementById('orderAddress').value = found.address;
-    }
-    if (found.lat && found.lng) {
-      currentLat = parseFloat(found.lat);
-      currentLng = parseFloat(found.lng);
-      document.getElementById('coordDisplay').style.display = 'block';
-      document.getElementById('coordVal').innerText = currentLat.toFixed(5) + ', ' + currentLng.toFixed(5);
+  const nextId = found ? String(found.id) : null;
+  if (nextId !== agentLastClientId) {
+    agentLastClientId = nextId;
+    const addrEl = document.getElementById('orderAddress');
+    const dispEl = document.getElementById('coordDisplay');
+    const valEl = document.getElementById('coordVal');
+    if (found) {
+      if (addrEl) addrEl.value = found.address || '';
+      const fLat = parseFloat(found.lat);
+      const fLng = parseFloat(found.lng);
+      if (Number.isFinite(fLat) && Number.isFinite(fLng)) {
+        currentLat = fLat;
+        currentLng = fLng;
+        if (dispEl) dispEl.style.display = 'block';
+        if (valEl) valEl.innerText = currentLat.toFixed(5) + ', ' + currentLng.toFixed(5);
+      } else {
+        currentLat = null;
+        currentLng = null;
+        if (dispEl) dispEl.style.display = 'none';
+      }
+    } else {
+      currentLat = null;
+      currentLng = null;
+      if (dispEl) dispEl.style.display = 'none';
     }
   }
   renderProducts();
@@ -251,8 +325,9 @@ function getProductPrice(p) {
       const s = c.name + (c.phone ? ' — ' + c.phone : '');
       return s === clientInput || c.name === clientInput;
     });
-    if (found && found.customPrices && found.customPrices[p.id] !== undefined && found.customPrices[p.id] !== null) {
-      return Number(found.customPrices[p.id]);
+    const cp = found && found.customPrices ? found.customPrices[p.id] : undefined;
+    if (cp !== undefined && cp !== null && cp !== '' && !isNaN(Number(cp))) {
+      return Number(cp);
     }
   }
   return p.price || 0;
@@ -272,19 +347,21 @@ function renderProducts() {
     const hasStock = p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock));
     const stockVal = hasStock ? Math.round(Number(p.stock) * 100) / 100 : null;
     const minSt = getAgentProductMinStock(p);
+    const pUnitEsc = escapeHTML(p.unit || 'kg');
     const stockBadge = hasStock
-      ? `<span style="display:inline-block;margin-left:6px;padding:2px 7px;border-radius:8px;font-size:10px;font-weight:700;background:${stockVal <= minSt ? 'rgba(247,90,90,.16)' : 'rgba(45,212,160,.14)'};color:${stockVal <= minSt ? '#f75a5a' : '#2dd4a0'}">${stockVal <= 0 ? 'Tugagan (0 ' + (p.unit||'kg') + ')' : 'Sklad: ' + stockVal + ' ' + (p.unit||'kg')}</span>`
+      ? `<span style="display:inline-block;margin-left:6px;padding:2px 7px;border-radius:8px;font-size:10px;font-weight:700;background:${stockVal <= minSt ? 'rgba(247,90,90,.16)' : 'rgba(45,212,160,.14)'};color:${stockVal <= minSt ? '#f75a5a' : '#2dd4a0'}">${stockVal <= 0 ? 'Tugagan (0 ' + pUnitEsc + ')' : 'Sklad: ' + stockVal + ' ' + pUnitEsc}</span>`
       : '';
+    const pIdAttr = escapeAttr(String(p.id));
     return `
       <div class="product-row">
         <div style="flex:1">
-          <div style="font-weight:700; font-size:15px;">${p.emoji || '🥗'} ${pName}${stockBadge}</div>
-          <div style="font-size:12px; color:var(--text2)">${Number(price).toLocaleString('ru-RU')} so'm / ${p.unit||'kg'}</div>
+          <div style="font-weight:700; font-size:15px;">${p.emoji || '🥗'} ${escapeHTML(pName)}${stockBadge}</div>
+          <div style="font-size:12px; color:var(--text2)">${Number(price).toLocaleString('ru-RU')} so'm / ${pUnitEsc}</div>
         </div>
         <div style="display:flex; align-items:center; gap:12px;">
-          <button class="qty-btn" onclick="updateQty('${p.id}', -1)">-</button>
+          <button class="qty-btn" data-pid="${pIdAttr}" onclick="updateQty(this.dataset.pid, -1)">-</button>
           <div style="font-weight:900; font-size:16px; width:24px; text-align:center;">${qty}</div>
-          <button class="qty-btn" onclick="updateQty('${p.id}', 1)">+</button>
+          <button class="qty-btn" data-pid="${pIdAttr}" onclick="updateQty(this.dataset.pid, 1)">+</button>
         </div>
       </div>
     `;
@@ -320,6 +397,7 @@ function calcTotal() {
 }
 
 function submitOrder() {
+  if (isAgentOrderSubmitting) return;
   const clientInput = document.getElementById('orderClient').value.trim();
   const address = document.getElementById('orderAddress').value.trim();
   const payment = document.getElementById('orderPayment').value;
@@ -370,6 +448,7 @@ function submitOrder() {
     }
   }
   
+  if (!cName) cName = cPhone || clientInput;
   // Find existing client to reuse their ID, or create new ID
   let finalClientId = Date.now();
   const existingClient = CLIENTS.find(c => {
@@ -377,9 +456,11 @@ function submitOrder() {
     return displayStr === clientInput || (c.name === cName && c.phone === cPhone) || c.name === cName;
   });
   
-  if (existingClient && existingClient.id) {
+  if (existingClient && existingClient.id !== undefined && existingClient.id !== null) {
     finalClientId = existingClient.id;
   }
+  const finalPhone = cPhone || (existingClient && existingClient.phone) || '';
+  const finalAddress = address || (existingClient && existingClient.address) || '';
 
   const ruleCheck = evaluateAgentOrderRules({
     clientId: existingClient ? existingClient.id : finalClientId,
@@ -395,7 +476,7 @@ function submitOrder() {
   }
 
   const orderId = Date.now();
-  const isDebt = payment === 'Qarz' || payment === 'консигнация';
+  const isDebt = isAgentCreditPayment(payment);
 
   let orderDateIso = new Date().toISOString();
   const dateInputEl = document.getElementById('agentOrderDate');
@@ -412,8 +493,10 @@ function submitOrder() {
     date: orderDateIso,
     client: cName,
     clientId: finalClientId,
-    phone: cPhone,
-    address: address,
+    phone: finalPhone,
+    address: finalAddress,
+    lat: (currentLat && Number.isFinite(currentLat)) ? currentLat : (existingClient?.lat || null),
+    lng: (currentLng && Number.isFinite(currentLng)) ? currentLng : (existingClient?.lng || null),
     items: items,
     total: total,
     payment: payment,
@@ -430,20 +513,55 @@ function submitOrder() {
     stockDeducted: true
   };
 
+  isAgentOrderSubmitting = true;
+  const submitBtn = document.getElementById('agentSubmitBtn');
+  if (submitBtn) submitBtn.disabled = true;
+
   const batch = db.batch();
   const tgToken = SETTINGS.tgToken || atob('ODc5NjU4ODA3MTpBQUc4Wl9SOGhQOUVTWlpfM0x4VWFrRDhQQ1hqNUM1WlA2WQ==');
   const tgChatId = SETTINGS.tgChatId || '483325961';
+  const stockChanges = [];
   items.forEach(i => {
     const p = PRODUCTS.find(x => String(x.id) === String(i.id));
     if (p && p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock))) {
-      const newVal = Math.round((Number(p.stock) - Number(i.qty)) * 100) / 100;
-      p.stock = newVal;
+      const oldVal = Number(p.stock);
+      const newVal = Math.round((oldVal - Number(i.qty)) * 100) / 100;
       const prodRef = db.collection('products').doc(String(p.id));
       const incVal = (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue && firebase.firestore.FieldValue.increment)
         ? firebase.firestore.FieldValue.increment(-i.qty)
         : newVal;
-      batch.update(prodRef, { stock: incVal });
-      const minSt = getAgentProductMinStock(p);
+      batch.set(prodRef, { stock: incVal }, { merge: true });
+      p.stock = newVal;
+      stockChanges.push({ p, oldVal, newVal, minSt: getAgentProductMinStock(p) });
+    }
+  });
+  batch.set(db.collection('orders').doc(String(orderId)), orderData);
+
+  const cIdStr = String(orderData.clientId);
+  if (!existingClient) {
+    const clientUpdate = {
+      id: finalClientId,
+      name: cName,
+      phone: finalPhone,
+      address: finalAddress,
+      type: 'кафе'
+    };
+    if (currentLat && currentLng) { clientUpdate.lat = currentLat; clientUpdate.lng = currentLng; }
+    batch.set(db.collection('clients').doc(cIdStr), clientUpdate, { merge: true });
+  } else {
+    const clientPatch = {};
+    if (cPhone) clientPatch.phone = cPhone;
+    if (address) clientPatch.address = address;
+    if (currentLat && currentLng) { clientPatch.lat = currentLat; clientPatch.lng = currentLng; }
+    if (Object.keys(clientPatch).length > 0) {
+      batch.set(db.collection('clients').doc(cIdStr), clientPatch, { merge: true });
+    }
+  }
+
+  let batchFailed = false;
+  const sendPostCommitAlerts = () => {
+    if (batchFailed) return;
+    stockChanges.forEach(({ p, newVal, minSt }) => {
       if (newVal <= minSt && tgToken && tgChatId) {
         const warning = `⚠️ Diqqat! ${p.nameUz || p.name} zaxirasi kam qoldi (Agent buyurtmasi)! Qoldiq: ${newVal} ${p.unit||'kg'}`;
         fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
@@ -451,70 +569,53 @@ function submitOrder() {
           body: JSON.stringify({ chat_id: tgChatId, text: warning })
         }).catch(() => {});
       }
-    }
-  });
-  batch.set(db.collection('orders').doc(String(orderId)), orderData);
-
-  batch.commit()
-    .then(async () => {
-      // Also save client if new, or update coordinates if provided
-      const cIdStr = String(orderData.clientId);
-      
-      const clientUpdate = {
-        id: cIdStr,
-        name: cName,
-        phone: cPhone,
-        address: address,
-        type: existingClient ? (existingClient.type || 'кафе') : 'кафе'
-      };
-      
-      if(currentLat && currentLng) {
-        clientUpdate.lat = currentLat;
-        clientUpdate.lng = currentLng;
-      }
-      
-      if(!existingClient || (currentLat && currentLng)) {
-        db.collection('clients').doc(cIdStr).set(clientUpdate, {merge: true});
-      }
-      
-      sendToTelegram(orderData).then(ok => {
-        if(ok) {
-          db.collection('orders').doc(String(orderId)).update({sent: true});
-        }
-      });
-      if (ruleCheck.largeOrderAlertKg && tgToken && tgChatId) {
-        const bigMsg = `🚨 KATTA BUYURTMA (Agent: ${loggedAgentName}, ${ruleCheck.largeOrderAlertKg} kg)!\n👤 Mijoz: ${cName}`;
-        fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: tgChatId, text: bigMsg })
-        }).catch(() => {});
-      }
-      
-      showToast("Buyurtma yuborildi!", 'success');
-      
-      // Reset form safely
-      try {
-        if(document.getElementById('orderClient')) document.getElementById('orderClient').value = '';
-        if(document.getElementById('orderAddress')) document.getElementById('orderAddress').value = '';
-        if(document.getElementById('orderNote')) document.getElementById('orderNote').value = '';
-        if(document.getElementById('orderPayment')) document.getElementById('orderPayment').value = 'Naqd';
-        if(document.getElementById('agentOrderDate')) document.getElementById('agentOrderDate').value = getTodayDateString();
-        if(document.getElementById('coordDisplay')) document.getElementById('coordDisplay').style.display = 'none';
-      } catch(e) {}
-      
-      currentLat = null;
-      currentLng = null;
-      
-      // Clear cart keys explicitly to avoid any reference issues
-      Object.keys(cart).forEach(k => delete cart[k]);
-      cart = {};
-      
-      renderProducts();
-      switchTab('history');
-    })
-    .catch(err => {
-      showToast("Xatolik: " + err.message, 'error');
     });
+    sendToTelegram(orderData).then(ok => {
+      if (ok) {
+        db.collection('orders').doc(String(orderId)).update({ sent: true }).catch(() => {});
+      }
+    });
+    if (ruleCheck.largeOrderAlertKg && tgToken && tgChatId) {
+      const bigMsg = `🚨 KATTA BUYURTMA (Agent: ${loggedAgentName}, ${ruleCheck.largeOrderAlertKg} kg)!\n👤 Mijoz: ${cName}`;
+      fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: tgChatId, text: bigMsg })
+      }).catch(() => {});
+    }
+  };
+
+  try {
+    batch.commit()
+      .then(sendPostCommitAlerts)
+      .catch(err => {
+        batchFailed = true;
+        stockChanges.forEach(({ p, oldVal }) => { p.stock = oldVal; });
+        renderProducts();
+        showToast("Xatolik: " + err.message, 'error');
+      });
+
+    showToast("Buyurtma yuborildi!", 'success');
+    try {
+      if(document.getElementById('orderClient')) document.getElementById('orderClient').value = '';
+      if(document.getElementById('orderAddress')) document.getElementById('orderAddress').value = '';
+      if(document.getElementById('orderNote')) document.getElementById('orderNote').value = '';
+      if(document.getElementById('orderPayment')) document.getElementById('orderPayment').value = 'Naqd';
+      if(document.getElementById('agentOrderDate')) document.getElementById('agentOrderDate').value = getTodayDateString();
+      if(document.getElementById('coordDisplay')) document.getElementById('coordDisplay').style.display = 'none';
+    } catch(e) {}
+    currentLat = null;
+    currentLng = null;
+    pendingAgentLat = null;
+    pendingAgentLng = null;
+    agentLastClientId = null;
+    Object.keys(cart).forEach(k => delete cart[k]);
+    cart = {};
+    renderProducts();
+    switchTab('history');
+  } finally {
+    isAgentOrderSubmitting = false;
+    if (submitBtn) submitBtn.disabled = false;
+  }
 }
 
 function renderHistory() {
@@ -526,26 +627,27 @@ function renderHistory() {
   
   container.innerHTML = myOrders.map(o => {
     const d = new Date(o.date);
-    const dateStr = d.toLocaleDateString('ru-RU') + ' ' + d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'});
+    const dateStr = isNaN(d.getTime()) ? '—' : (d.toLocaleDateString('ru-RU') + ' ' + d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}));
     
     let statusText = '⏳ Yangi';
     let statusColor = 'var(--text2)';
     
-    if (o.status === 'done') { statusText = '✅ Yetkazildi'; statusColor = 'var(--green)'; }
+    if (o.status === 'done' || o.delivered) { statusText = '✅ Yetkazildi'; statusColor = 'var(--green)'; }
     else if (o.status === 'delivering') { statusText = '🛵 Yuborildi'; statusColor = 'var(--accent)'; }
-    else if (o.status === 'accepted') { statusText = '🧑‍🍳 Tayyorlanmoqda'; statusColor = '#3b82f6'; }
+    else if (o.status === 'preparing' || o.status === 'accepted') { statusText = '🧑‍🍳 Tayyorlanmoqda'; statusColor = '#3b82f6'; }
     else if (o.status === 'cancelled') { statusText = '❌ Bekor qilindi'; statusColor = 'var(--danger)'; }
     
+    const itemsArr = Array.isArray(o.items) ? o.items : [];
     return `
       <div class="order-card">
         <div class="order-header">
-          <div class="order-id">#${o.id.toString().slice(-4)}</div>
+          <div class="order-id">#${escapeHTML(String(o.id || '').slice(-4))}</div>
           <div class="order-date">${dateStr}</div>
         </div>
-        <div class="order-client">${o.client}</div>
-        <div style="font-size:13px; color:var(--text2); margin-bottom:8px;">${o.items.map(i => i.qty + i.unit + ' ' + i.name).join(', ')}</div>
+        <div class="order-client">${escapeHTML(o.client || 'Mijoz')}</div>
+        <div style="font-size:13px; color:var(--text2); margin-bottom:8px;">${itemsArr.map(i => escapeHTML(`${i.qty || 0}${i.unit || 'kg'} ${i.nameUz || i.name || ''}`)).join(', ')}</div>
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <div style="font-weight:900; font-size:16px;">${o.total.toLocaleString('ru-RU')} so'm</div>
+          <div style="font-weight:900; font-size:16px;">${(Number(o.total) || 0).toLocaleString('ru-RU')} so'm</div>
           <div style="font-weight:700; font-size:13px; color:${statusColor}">${statusText}</div>
         </div>
       </div>
@@ -555,16 +657,18 @@ function renderHistory() {
 
 function showToast(msg, type='info') {
   const t = document.getElementById('toast');
+  if (!t) return;
   t.textContent = msg;
   t.className = 'toast ' + type + ' show';
-  setTimeout(() => { t.className = 'toast ' + type; }, 3000);
+  if (agentToastTimer) clearTimeout(agentToastTimer);
+  agentToastTimer = setTimeout(() => { t.className = 'toast ' + type; }, 3000);
 }
 
 // TELEGRAM LOGIC
 
 function escapeHTML(str) {
-  if (!str) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (str === undefined || str === null) return '';
+  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 async function sendToTelegram(order) {
@@ -603,9 +707,11 @@ async function sendToTelegram(order) {
 function openAgentMap() {
   document.getElementById('agentMapModal').style.display = 'flex';
   
-  if(!agentMapInstance && window.ymaps) {
+  if(!agentMapInstance && !agentMapInitializing && window.ymaps) {
+    agentMapInitializing = true;
     ymaps.ready(() => {
-      const center = (currentLat && currentLng) ? [currentLat, currentLng] : [41.2995, 69.2401]; // Tashkent default
+      agentMapInitializing = false;
+      const center = (currentLat && currentLng) ? [currentLat, currentLng] : (pendingAgentLat && pendingAgentLng ? [pendingAgentLat, pendingAgentLng] : [41.2995, 69.2401]);
       agentMapInstance = new ymaps.Map("agentYandexMap", {
         center: center,
         zoom: 14,
@@ -626,10 +732,15 @@ function saveAgentMap() {
     const center = agentMapInstance.getCenter();
     currentLat = center[0];
     currentLng = center[1];
-    
-    document.getElementById('coordDisplay').style.display = 'block';
-    document.getElementById('coordVal').innerText = currentLat.toFixed(5) + ', ' + currentLng.toFixed(5);
-    
+  } else if (pendingAgentLat !== null && pendingAgentLng !== null) {
+    currentLat = pendingAgentLat;
+    currentLng = pendingAgentLng;
+  }
+  if (currentLat !== null && currentLng !== null) {
+    const dispEl = document.getElementById('coordDisplay');
+    const valEl = document.getElementById('coordVal');
+    if (dispEl) dispEl.style.display = 'block';
+    if (valEl) valEl.innerText = currentLat.toFixed(5) + ', ' + currentLng.toFixed(5);
     showToast("Joylashuv saqlandi!", 'success');
   }
   closeAgentMap();
@@ -642,6 +753,8 @@ function getMyLocation() {
       position => {
         const lat = position.coords.latitude;
         const lng = position.coords.longitude;
+        pendingAgentLat = lat;
+        pendingAgentLng = lng;
         if(agentMapInstance) {
           agentMapInstance.setCenter([lat, lng], 16);
         }
@@ -662,9 +775,19 @@ function applySharedUiConfig(cfg, appName) {
   try { localStorage.setItem('teegu_ui_config', JSON.stringify(cfg)); } catch (e) {}
   const cssLines = [];
   const rootRules = [];
-  Object.entries(cfg.themeVars || {}).forEach(([k, v]) => {
+  const nextThemeVars = cfg.themeVars || {};
+  if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style && typeof document.documentElement.style.removeProperty === 'function') {
+    agentAppliedThemeVarKeys.forEach(oldKey => {
+      if (!(oldKey in nextThemeVars)) {
+        document.documentElement.style.removeProperty(oldKey);
+        agentAppliedThemeVarKeys.delete(oldKey);
+      }
+    });
+  }
+  Object.entries(nextThemeVars).forEach(([k, v]) => {
     if (/^--[a-zA-Z0-9-]+$/.test(k) && v) {
       rootRules.push(`${k}: ${v} !important;`);
+      agentAppliedThemeVarKeys.add(k);
       if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
         document.documentElement.style.setProperty(k, v);
       }
@@ -722,7 +845,7 @@ function evaluateAgentOrderRules(opts = {}) {
   const activeRules = (Array.isArray(rules) ? rules : []).filter(r => r && r.enabled);
   const errors = [];
   let largeOrderAlertKg = null;
-  const isCredit = payment === 'Qarz' || payment === 'консигнация';
+  const isCredit = isAgentCreditPayment(payment);
   const totalQty = items.reduce((s, i) => s + (Number(i.qty) || 0), 0);
   const totalKg = items.filter(i => !i.unit || !['шт', 'sht', 'dona', 'ta'].includes(String(i.unit).toLowerCase()))
     .reduce((s, i) => s + (Number(i.qty) || 0), 0) || totalQty;
@@ -733,7 +856,7 @@ function evaluateAgentOrderRules(opts = {}) {
   (orders || []).forEach(o => {
     if (!o || o.status === 'cancelled' || o.debtPaid) return;
     if (String(o.clientId) !== String(clientId)) return;
-    if (o.payment !== 'Qarz' && o.payment !== 'консигнация') return;
+    if (!isAgentCreditPayment(o.payment)) return;
     const rem = Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0));
     if (rem > 0) {
       unpaidTotal += rem;
@@ -763,7 +886,3 @@ try {
 } catch (e) {}
 
 init();
-
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('../sw.js').catch(()=>{});
-}
