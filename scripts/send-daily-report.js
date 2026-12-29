@@ -92,24 +92,14 @@ function isConsignmentPayment(p) {
   return s === 'консигнация' || s === 'qarz' || s === 'nasiya' || s === 'долг';
 }
 
+const OWNER_PROFIT_RATE = 0.10;
+
 function getItemProfit(item, prodFallback) {
-  const id = (item.id || '').toLowerCase();
-  const name = (item.name || '').toLowerCase();
-  const price = Math.round(item.price || 0);
+  if (!item) return 0;
+  const price = Number(item.price) || 0;
   const qty = parseFloat(item.qty || 0) || 0;
-  if (qty <= 0) return 0;
-  if (id === 'funchoza' || id === 'morkovcha' || name.includes('фунчоз') || name.includes('морков') || name.includes('sabzi')) {
-    if (price <= 20000) return 3000 * qty;
-    if (price <= 22000) return 4000 * qty;
-    return 5000 * qty;
-  }
-  if (id === 'sologurc' || name.includes('сол') || name.includes('огурц') || name.includes('tuzlangan')) {
-    if (price <= 15000) return 3000 * qty;
-    return 5000 * qty;
-  }
-  const cost = item.cost > 0 ? item.cost : (prodFallback?.cost > 0 ? prodFallback.cost : 0);
-  if (cost > 0 && price > cost) return (price - cost) * qty;
-  return 0;
+  if (qty <= 0 || price <= 0) return 0;
+  return Math.round(price * qty * OWNER_PROFIT_RATE);
 }
 
 function getPaymentEntryDateKey(paidDate, isoDate) {
@@ -139,12 +129,12 @@ function getDebtRepaymentsOnDate(orders = [], targetDateStr) {
     }
 
     const paidDateKey = getPaymentEntryDateKey(o.debtPaidDate, o.debtPaidAt);
-    if (!hasHistoryOnDate && o.debtPaid && paidDateKey && paidDateKey === targetDateStr) {
+    if (o.debtPaid && paidDateKey && paidDateKey === targetDateStr) {
       if (hasHistoryArray) {
         const alreadyPaid = o.paymentHistory.reduce((s, h) => s + (Number(h && h.amount) || 0), 0);
         const remaining = Math.max(0, (Number(o.total) || 0) - alreadyPaid);
         collected += remaining;
-      } else {
+      } else if (!hasHistoryOnDate) {
         const alreadyPaid = Number(o.partialPaid) || 0;
         const remaining = Math.max(0, (Number(o.total) || 0) - alreadyPaid);
         collected += (remaining > 0 ? remaining : (Number(o.total) || 0));
@@ -168,23 +158,21 @@ function calculateDailyReportMetrics(orders = [], products = [], todayStr = getT
   // Debt repayments collected on todayStr from consignment orders
   const debtsCollectedToday = getDebtRepaymentsOnDate(orders, todayStr);
 
+  // Total gross sales today (cash + consignment given today)
+  const todayTotalSales = todayOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+
   // Total realized cash revenue collected today
   const totalRealizedRev = todayCashRev + debtsCollectedToday;
 
-  // Profit calculation
-  let todayProfit = 0;
-  todayOrders.forEach(o => {
-    (o.items || []).forEach(i => {
-      const p = (products || []).find(x => x.id === i.id);
-      todayProfit += getItemProfit(i, p);
-    });
-  });
-  const todayMarginPct = totalRealizedRev > 0 ? Math.round((todayProfit / totalRealizedRev) * 100) : 0;
+  // Profit calculation: 10% of total gross sales
+  const todayProfit = Math.round(todayTotalSales * OWNER_PROFIT_RATE);
+  const todayMarginPct = todayTotalSales > 0 ? Math.round((todayProfit / todayTotalSales) * 100) : 0;
 
   // Overall outstanding debt
   const debts = (orders || []).filter(o => {
     if (!o || o.status === 'cancelled') return false;
-    return isConsignmentPayment(o.payment) && !o.debtPaid;
+    if (!isConsignmentPayment(o.payment) || o.debtPaid) return false;
+    return ((Number(o.total) || 0) - (Number(o.partialPaid) || 0)) > 0;
   });
   const totalDebt = debts.reduce((sum, o) => sum + Math.max(0, (Number(o.total) || 0) - (Number(o.partialPaid) || 0)), 0);
 
@@ -193,6 +181,7 @@ function calculateDailyReportMetrics(orders = [], products = [], todayStr = getT
     todayCashRev,
     consignmentGivenToday,
     debtsCollectedToday,
+    todayTotalSales,
     totalRealizedRev,
     todayProfit,
     todayMarginPct,
@@ -267,6 +256,7 @@ async function main() {
     todayCashRev,
     consignmentGivenToday,
     debtsCollectedToday,
+    todayTotalSales,
     totalRealizedRev,
     todayProfit,
     todayMarginPct,
@@ -275,43 +265,54 @@ async function main() {
   } = metrics;
 
   const prodTotals = {};
-  products.forEach(p => { prodTotals[p.id] = 0; });
+  const prodMeta = {};
+  products.forEach(p => {
+    if (!p) return;
+    const key = String(p.id);
+    prodTotals[key] = 0;
+    prodMeta[key] = { name: p.name || p.nameUz || key, emoji: p.emoji || '🥗', unit: p.unit || 'кг' };
+  });
   todayOrders.forEach(o => {
     (o.items || []).forEach(i => {
-      if (i && prodTotals[i.id] !== undefined) {
-        prodTotals[i.id] = Math.round((prodTotals[i.id] + (Number(i.qty) || 0)) * 100) / 100;
+      if (!i) return;
+      const key = String(i.id || i.name || 'item');
+      if (prodTotals[key] === undefined) {
+        prodTotals[key] = 0;
+        prodMeta[key] = { name: i.name || i.nameUz || key, emoji: i.emoji || '🥗', unit: i.unit || 'кг' };
       }
+      prodTotals[key] = Math.round((prodTotals[key] + (Number(i.qty) || 0)) * 100) / 100;
     });
   });
 
-  const prodLines = products.map(p => {
-    if (prodTotals[p.id] > 0) {
-      return `  ${p.emoji || ''} ${escapeHTML(p.name)}: <b>${prodTotals[p.id]}${escapeHTML(p.unit || 'кг')}</b>`;
-    }
-    return '';
-  }).filter(Boolean);
+  const prodLines = Object.keys(prodTotals)
+    .filter(k => prodTotals[k] > 0)
+    .map(k => `  ${prodMeta[k].emoji} ${escapeHTML(prodMeta[k].name)}: <b>${prodTotals[k]}${escapeHTML(prodMeta[k].unit)}</b>`);
+  if (!prodLines.length) prodLines.push('  Нет продаж');
 
   const deliveredOrders = todayOrders.filter(o => o.status === 'done' || o.delivered);
   const deliveredClients = deliveredOrders.length > 0
     ? deliveredOrders.map(o => `  👤 ${escapeHTML(o.client)}`).join('\n')
     : '  Нет доставленных';
 
-  const displayDate = getTashkentReportDisplayDate();
+  const dateParts = String(todayStr).split('-');
+  const displayDate = dateParts.length === 3 ? `${dateParts[2]}.${dateParts[1]}.${dateParts[0]}` : getTashkentReportDisplayDate();
+  const uniqueDebtors = new Set(debts.map(o => String(o.clientId ?? o.client ?? '')).filter(Boolean)).size;
   const lines = [
     `📊 <b>СВОДКА ЗА ДЕНЬ — ${displayDate}</b>`,
     ``,
     `📦 <b>Заказов:</b> ${todayOrders.length}`,
     `💵 <b>Naqd / Klik tushum:</b> ${fmt(todayCashRev)} so'm`,
     `🤝 <b>Undirilgan qarzlar (to'langan konsignatsiya):</b> ${fmt(debtsCollectedToday)} so'm`,
-    `💰 <b>JAMI KELIB TUSHGAN TUSHUM:</b> ${fmt(totalRealizedRev)} so'm`,
+    `💰 <b>JAMI KELIB TUSHGAN TUSHUM (Kassa):</b> ${fmt(totalRealizedRev)} so'm`,
     `⏳ <b>Bugun konsignatsiyaga berildi (nasiya):</b> ${fmt(consignmentGivenToday)} so'm (alohida hisob)`,
-    `📈 <b>Чистая прибыль (Фойда):</b> ${fmt(todayProfit)} so'm (${todayMarginPct}%)`,
+    `🛍️ <b>Umumiy savdo (obshiy prodaja):</b> ${fmt(todayTotalSales)} so'm`,
+    `📈 <b>Фойда (10% от продаж):</b> ${fmt(todayProfit)} so'm (${todayMarginPct}%)`,
     ``,
     `📦 <b>Продано:</b>`,
     ...prodLines,
     ``,
     `💸 <b>Общий долг (консигнация):</b> ${fmt(totalDebt)} so'm`,
-    `👥 <b>Должников:</b> ${new Set(debts.map(o => o.clientId)).size}`,
+    `👥 <b>Должников:</b> ${uniqueDebtors}`,
     ``,
     `✅ <b>Доставленные клиенты:</b>`,
     deliveredClients
@@ -334,7 +335,7 @@ async function main() {
     try {
       console.log('AI xulosasi olinmoqda...');
       const soldSummary = prodLines.map(l => l.replace(/<[^>]*>/g, '').trim()).join(', ');
-      const aiPrompt = `Siz TeeGu.PRO salat biznesi AI maslahatchisisiz. Bugungi natijalar: Jami buyurtmalar: ${todayOrders.length} ta, Kelib tushgan tushum: ${fmt(totalRealizedRev)} so'm (Naqd/Klik: ${fmt(todayCashRev)} so'm, Undirilgan qarzlar: ${fmt(debtsCollectedToday)} so'm), Bugun konsignatsiyaga berildi: ${fmt(consignmentGivenToday)} so'm, Sotilgan: ${soldSummary || 'mahsulot sotilmadi'}, Umumiy qarzlar: ${fmt(totalDebt)} so'm. Shu ma'lumotlar asosida biznes egasi uchun 2-3 jumlada qisqa, professional xulosa va ertangi kun uchun amaliy maslahat yozing (o'zbek tilida).`;
+      const aiPrompt = `Siz TeeGu.PRO salat biznesi AI maslahatchisisiz. Bugungi natijalar: Jami buyurtmalar: ${todayOrders.length} ta, Umumiy savdo: ${fmt(todayTotalSales)} so'm, Egasi foydasi (10%): ${fmt(todayProfit)} so'm, Kassa tushumi: ${fmt(totalRealizedRev)} so'm (Naqd/Klik: ${fmt(todayCashRev)} so'm, Undirilgan qarzlar: ${fmt(debtsCollectedToday)} so'm), Bugun konsignatsiyaga berildi: ${fmt(consignmentGivenToday)} so'm, Sotilgan: ${soldSummary || 'mahsulot sotilmadi'}, Umumiy qarzlar: ${fmt(totalDebt)} so'm. Shu ma'lumotlar asosida biznes egasi uchun 2-3 jumlada qisqa, professional xulosa va ertangi kun uchun amaliy maslahat yozing (o'zbek tilida).`;
       
       let aiText = '';
       for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
@@ -356,7 +357,10 @@ async function main() {
     }
   }
 
-  const messageText = lines.join('\n');
+  let messageText = lines.join('\n');
+  if (messageText.length > 4000) {
+    messageText = messageText.slice(0, 3960) + '\n\n...(qisqartirildi)';
+  }
 
   if (isDryRun) {
     console.log('\n--- XABAR MATNI (DRY RUN) ---');
@@ -378,8 +382,13 @@ async function main() {
     })
   });
 
-  const tgResult = await tgRes.json();
-  if (tgResult.ok) {
+  let tgResult = null;
+  try {
+    tgResult = await tgRes.json();
+  } catch (parseErr) {
+    throw new Error(`Telegram HTTP ${tgRes.status}: invalid JSON response`);
+  }
+  if (tgRes.ok && tgResult && tgResult.ok) {
     console.log('✅ Kunlik hisobot Telegramga muvaffaqiyatli yuborildi!');
     try {
       const patchRes = await fetch(BASE_FIRESTORE_URL + "/settings/main?updateMask.fieldPaths=lastAutoSummaryDate", {

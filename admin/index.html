@@ -12,7 +12,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="../style.css?v=28">
+<link rel="stylesheet" href="../style.css?v=29">
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
@@ -440,7 +440,7 @@
       <div id="radarClientsList" style="max-height:360px;overflow-y:auto;padding-right:2px;"></div>
     </div>
   </div>
-  <div class="search-wrap"><span class="search-icon">🔍</span><input class="form-input" type="text" oninput="filterClients(this.value)" placeholder="Поиск..."></div>
+  <div class="search-wrap"><span class="search-icon">🔍</span><input class="form-input" type="text" id="clientsSearch" oninput="filterClients(this.value)" placeholder="Поиск..."></div>
   <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
     <button class="btn btn-primary" id="btnAddClient" style="flex:1 1 140px;" onclick="openNewClientModal()">➕ <span class="t" data-ru="Добавить клиента" data-uz="Mijoz qo'shish">Mijoz qo'shish</span></button>
     <button class="btn btn-outline" id="btnBroadcast" style="flex:1 1 140px;border-color:var(--accent);color:var(--accent);" onclick="openBroadcastModal()">📢 <span class="t" data-ru="Рассылка / Прайс" data-uz="E'lon / Narxnoma">E'lon / Narxnoma</span></button>
@@ -564,11 +564,11 @@
   <!-- PRIMARY QUICK ACTIONS (SIMPLIFIED 1 ROW) -->
   <div class="ai-chip-row" style="margin-bottom:8px;">
     <button class="ai-chip" onclick="askAiQuick('today')">📊 <span class="t" data-ru="Сводка дня" data-uz="Bugungi savdo">Bugungi savdo</span></button>
-    <button class="ai-chip" onclick="askAiQuick('debt-action-plan')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">💸 <span class="t" data-ru="Сбор долгов" data-uz="Qarz undirish">Qarz undirish</span></button>
+    <button class="ai-chip" onclick="askAiQuick('debt-action-plan')" style="border-color:rgba(245,158,11,0.45);color:var(--orange);">💸 <span class="t" data-ru="Сбор долгов" data-uz="Qarz undirish">Qarz undirish</span></button>
     <button class="ai-chip" onclick="askAiQuick('warehouse')">🏭 <span class="t" data-ru="Склад" data-uz="Sklad qoldig'i">Sklad qoldig'i</span></button>
-    <button class="ai-chip" onclick="askAiQuick('production-plan')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🍽️ <span class="t" data-ru="План готовки" data-uz="Tayyorlov rejasi">Tayyorlov rejasi</span></button>
-    <button class="ai-chip" onclick="askAiQuick('cash-audit')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">💰 <span class="t" data-ru="Аудит кассы" data-uz="Kassa auditi">Kassa auditi</span></button>
-    <button class="ai-chip" onclick="askAiQuick('courier-brief')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🛵 <span class="t" data-ru="Курьеры" data-uz="Kuryerlar">Kuryerlar</span></button>
+    <button class="ai-chip" onclick="askAiQuick('production-plan')" style="border-color:rgba(245,158,11,0.45);color:var(--orange);">🍽️ <span class="t" data-ru="План готовки" data-uz="Tayyorlov rejasi">Tayyorlov rejasi</span></button>
+    <button class="ai-chip" onclick="askAiQuick('cash-audit')" style="border-color:rgba(245,158,11,0.45);color:var(--orange);">💰 <span class="t" data-ru="Аудит кассы" data-uz="Kassa auditi">Kassa auditi</span></button>
+    <button class="ai-chip" onclick="askAiQuick('courier-brief')" style="border-color:rgba(245,158,11,0.45);color:var(--orange);">🛵 <span class="t" data-ru="Курьеры" data-uz="Kuryerlar">Kuryerlar</span></button>
   </div>
 
   <!-- COLLAPSIBLE MORE COMMANDS & DESIGN DRAWER -->
@@ -592,7 +592,7 @@
           <button class="ai-chip" onclick="askAiQuick('simulator')">📊 <span class="t" data-ru="AI «Что если» сценарий" data-uz="AI Nima bo'lardi agar">AI Nima bo'lardi agar</span></button>
           <button class="ai-chip" onclick="askAiQuick('rule-demo')">🧠 <span class="t" data-ru="Создать бизнес-правило" data-uz="Qoida yaratish (demo)">Qoida yaratish (demo)</span></button>
           <button class="ai-chip" onclick="askAiQuick('territory')">🗺️ <span class="t" data-ru="Где искать новых клиентов?" data-uz="Qayerga mijoz izlash?">Qayerga mijoz izlash?</span></button>
-          <button class="ai-chip" onclick="askAiQuick('agent-capabilities')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🧩 <span class="t" data-ru="Что ты умеешь?" data-uz="Nima qila olasan?">Nima qila olasan?</span></button>
+          <button class="ai-chip" onclick="askAiQuick('agent-capabilities')" style="border-color:rgba(245,158,11,0.45);color:var(--orange);">🧩 <span class="t" data-ru="Что ты умеешь?" data-uz="Nima qila olasan?">Nima qila olasan?</span></button>
         </div>
       </div>
       <div>
@@ -638,6 +638,10 @@
     <div class="settings-item">
       <div class="settings-label"><span class="t" data-ru="Время авто-отчёта" data-uz="Avto-hisobot vaqti">Время авто-отчёта</span></div>
       <input class="form-input" type="time" id="tgSummaryTime" value="22:00">
+    </div>
+    <div class="settings-item">
+      <div class="settings-label">📞 <span class="t" data-ru="Телефон бизнеса (для чеков и рассылки)" data-uz="Biznes telefoni (chek va e'lonlar uchun)">Biznes telefoni</span></div>
+      <input class="form-input" type="tel" id="bizPhone" placeholder="+998 90 123 45 67">
     </div>
     <button class="btn btn-primary" onclick="saveSettings()" style="margin-top:8px">💾 <span class="t" data-ru="Сохранить" data-uz="Saqlash">Сохранить</span></button>
     <button class="btn btn-outline" style="margin-top:8px" onclick="testTelegram()">🧪 Тест Telegram</button>
@@ -1102,7 +1106,7 @@
 
     <div class="form-group">
       <label class="form-label">👁️ <span class="t" data-ru="Предпросмотр в Telegram" data-uz="Telegramdagi ko'rinishi">Telegramdagi ko'rinishi</span></label>
-      <div id="broadcastPreviewBox" style="background:rgba(0,0,0,0.3);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:10px;padding:12px;font-size:13px;line-height:1.6;max-height:160px;overflow-y:auto;white-space:pre-wrap;"></div>
+      <div id="broadcastPreviewBox" style="background:var(--bg3);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:10px;padding:12px;font-size:13px;line-height:1.6;max-height:160px;overflow-y:auto;white-space:pre-wrap;"></div>
     </div>
 
     <div style="display:flex;gap:10px;margin-top:16px;">
@@ -1271,7 +1275,7 @@
   </div>
 </div>
 
-<script src="app.js?v=25"></script>
+<script src="app.js?v=26"></script>
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

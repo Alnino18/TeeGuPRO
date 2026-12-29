@@ -178,8 +178,10 @@ function login() {
 function logout() {
   stopListeners();
   localStorage.removeItem('agentAuth');
+  localStorage.removeItem('teegu_cached_agent_orders');
   loggedAgentName = null;
   myOrders = [];
+  UNPAID_ORDERS = [];
   cart = {};
   currentLat = null;
   currentLng = null;
@@ -188,6 +190,17 @@ function logout() {
   agentLastClientId = null;
   const pinEl = document.getElementById('agentPin');
   if (pinEl) pinEl.value = '';
+  const clEl = document.getElementById('orderClient');
+  if (clEl) clEl.value = '';
+  const addrEl = document.getElementById('orderAddress');
+  if (addrEl) addrEl.value = '';
+  const noteEl = document.getElementById('orderNote');
+  if (noteEl) noteEl.value = '';
+  const dispEl = document.getElementById('coordDisplay');
+  if (dispEl) dispEl.style.display = 'none';
+  const histEl = document.getElementById('historyList');
+  if (histEl) histEl.innerHTML = '';
+  try { switchTab('new'); } catch (e) {}
   showLoginScreen();
 }
 
@@ -195,9 +208,9 @@ function startListeners() {
   if(!loggedAgentName) return;
   stopListeners();
 
-  // Pre-render cached state immediately for offline startup
+  // Pre-render ONLY this agent's cached state (prevents cross-agent history leak)
   try {
-    const cachedAgentOrders = JSON.parse(localStorage.getItem(getAgentOrdersCacheKey()) || localStorage.getItem('teegu_cached_agent_orders') || 'null');
+    const cachedAgentOrders = JSON.parse(localStorage.getItem(getAgentOrdersCacheKey()) || 'null');
     if (Array.isArray(cachedAgentOrders) && cachedAgentOrders.length) {
       myOrders = cachedAgentOrders;
       renderHistory();
@@ -254,7 +267,7 @@ function startListeners() {
     }, err => {
       console.warn("Orders listener error (using cached):", err.message);
       try {
-        const cached = JSON.parse(localStorage.getItem(getAgentOrdersCacheKey()) || localStorage.getItem('teegu_cached_agent_orders') || 'null');
+        const cached = JSON.parse(localStorage.getItem(getAgentOrdersCacheKey()) || 'null');
         if (Array.isArray(cached) && cached.length) {
           myOrders = cached;
           renderHistory();
@@ -310,6 +323,7 @@ function onClientSelectChange() {
         if (dispEl) dispEl.style.display = 'none';
       }
     } else {
+      if (addrEl) addrEl.value = '';
       currentLat = null;
       currentLng = null;
       if (dispEl) dispEl.style.display = 'none';
@@ -371,20 +385,34 @@ function renderProducts() {
 }
 
 function updateQty(id, sign) {
-  if(!cart[id]) cart[id] = 0;
-  
-  const p = PRODUCTS.find(x => x.id === id);
+  const key = String(id);
+  const p = PRODUCTS.find(x => String(x.id) === key);
+  const storeKey = p ? p.id : id;
+  if (!cart[storeKey]) cart[storeKey] = 0;
+
   let step = 0.5;
-  if(p && (p.unit === 'sht' || p.unit === 'dona' || p.unit === 'ta' || p.unit === 'шт')) {
+  if (p && p.step && !isNaN(Number(p.step)) && Number(p.step) > 0) {
+    step = Number(p.step);
+  } else if (p && (p.unit === 'sht' || p.unit === 'dona' || p.unit === 'ta' || p.unit === 'шт')) {
     step = 1;
   }
-  
-  cart[id] += sign * step;
-  
-  // round to avoid floating point issues
-  cart[id] = Math.round(cart[id] * 10) / 10;
-  
-  if(cart[id] < 0) cart[id] = 0;
+
+  let next = Math.round((Number(cart[storeKey]) + sign * step) * 100) / 100;
+  if (next < 0) next = 0;
+
+  if (sign > 0 && p && p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock))) {
+    const avail = Math.max(0, Number(p.stock));
+    if (avail <= 0) {
+      showToast(`${p.nameUz || p.name}: sklad tugagan!`, 'error');
+      return;
+    }
+    if (next > avail) {
+      next = avail;
+      showToast(`${p.nameUz || p.name}: maksimal qoldiq ${avail} ${p.unit || 'kg'}`, 'error');
+    }
+  }
+
+  cart[storeKey] = next;
   renderProducts();
 }
 
@@ -718,8 +746,15 @@ function openAgentMap() {
         controls: ['zoomControl']
       });
     });
-  } else if (agentMapInstance && currentLat && currentLng) {
-    agentMapInstance.setCenter([currentLat, currentLng]);
+  } else if (!window.ymaps) {
+    showToast("Xarita yuklanmadi (internetni tekshiring)", 'error');
+  } else if (agentMapInstance) {
+    try {
+      if (agentMapInstance.container && typeof agentMapInstance.container.fitToViewport === 'function') {
+        setTimeout(() => { try { agentMapInstance.container.fitToViewport(); } catch (e) {} }, 60);
+      }
+    } catch (e) {}
+    if (currentLat && currentLng) agentMapInstance.setCenter([currentLat, currentLng]);
   }
 }
 

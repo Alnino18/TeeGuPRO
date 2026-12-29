@@ -242,22 +242,22 @@ pages.forEach(p => {
   }
 });
 
-// 1.3 Test calculateItemProfit and calculateOrderProfit
+// 1.3 Test calculateItemProfit and calculateOrderProfit (10% of total sales)
 try {
   const p1 = runAdmin(`calculateItemProfit({ id: 'funchoza', price: 20000, qty: 2 })`);
-  assert(p1 === 6000, 'Profit Funchoza @ 20k -> 3000/kg (qty 2 = 6000)');
+  assert(p1 === 4000, `Profit Funchoza @ 20k qty 2 = 10% of 40000 (4000, got ${p1})`);
   const p2 = runAdmin(`calculateItemProfit({ id: 'funchoza', price: 22000, qty: 2 })`);
-  assert(p2 === 8000, 'Profit Funchoza @ 22k -> 4000/kg (qty 2 = 8000)');
+  assert(p2 === 4400, `Profit Funchoza @ 22k qty 2 = 10% of 44000 (4400, got ${p2})`);
   const p3 = runAdmin(`calculateItemProfit({ id: 'funchoza', price: 25000, qty: 2 })`);
-  assert(p3 === 10000, 'Profit Funchoza @ 25k -> 5000/kg (qty 2 = 10000)');
+  assert(p3 === 5000, `Profit Funchoza @ 25k qty 2 = 10% of 50000 (5000, got ${p3})`);
 
   const pBodring1 = runAdmin(`calculateItemProfit({ id: 'sologurc', price: 15000, qty: 3 })`);
-  assert(pBodring1 === 9000, 'Profit Sol ogurtsy @ 15k -> 3000/kg (qty 3 = 9000)');
+  assert(pBodring1 === 4500, `Profit Sol ogurtsy @ 15k qty 3 = 10% of 45000 (4500, got ${pBodring1})`);
   const pBodring2 = runAdmin(`calculateItemProfit({ id: 'sologurc', price: 20000, qty: 3 })`);
-  assert(pBodring2 === 15000, 'Profit Sol ogurtsy @ 20k -> 5000/kg (qty 3 = 15000)');
+  assert(pBodring2 === 6000, `Profit Sol ogurtsy @ 20k qty 3 = 10% of 60000 (6000, got ${pBodring2})`);
 
   const ordProfit = runAdmin(`calculateOrderProfit(state.orders[0])`);
-  assert(ordProfit === 12000, `Order profit calculated correctly (expected 12000, got ${ordProfit})`);
+  assert(ordProfit === 6600, `Order profit calculated as 10% of total sales (expected 6600, got ${ordProfit})`);
 } catch (e) {
   assert(false, 'Profit calculation test failed', e.stack);
 }
@@ -1014,20 +1014,20 @@ try {
     ];
     PRODUCTS = [{ id: 'funchoza', name: 'Фунчоза', nameUz: 'Funchoza', price: 25000, emoji: '🍜', unit: 'kg', stock: 20, minStock: 5 }];
     globalThis.__simRes = simulatePriceScenario({ productId: 'funchoza', priceDeltaPct: 10, volumeElasticityPct: -10, discountPct: 0, days: 30 });
-    globalThis.__extractedSim = extractSimScenario('Natija:\\n<<<SIM_SCENARIO>>>{"title":"Funchoza +10%","oldRevenue":250000,"newRevenue":247500,"oldProfit":50000,"newProfit":67500,"breakEvenDropPct":33.3}<<<END_SIM_SCENARIO>>>');
+    globalThis.__extractedSim = extractSimScenario('Natija:\\n<<<SIM_SCENARIO>>>{"title":"Funchoza +10%","oldRevenue":250000,"newRevenue":247500,"oldProfit":25000,"newProfit":24750,"breakEvenDropPct":9.1}<<<END_SIM_SCENARIO>>>');
     openAiSimulatorModal();
     globalThis.__simModalHtml = document.getElementById('simPreviewResult').innerHTML;
   `);
   assert(
     adminEnv.__simRes.oldRevenue === 250000 &&
     adminEnv.__simRes.newRevenue === 247500 &&
-    adminEnv.__simRes.oldProfit === 50000 &&
-    adminEnv.__simRes.newProfit === 67500 &&
-    Math.abs(adminEnv.__simRes.breakEvenDropPct - 33.3) < 0.2,
-    'simulatePriceScenario computed exact revenue, net profit & break-even churn tolerance'
+    adminEnv.__simRes.oldProfit === 25000 &&
+    adminEnv.__simRes.newProfit === 24750 &&
+    Math.abs(adminEnv.__simRes.breakEvenDropPct - 9.1) < 0.2,
+    'simulatePriceScenario computed exact revenue, 10% sales profit & break-even churn tolerance'
   );
   assert(
-    adminEnv.__extractedSim.cleanText === 'Natija:' && adminEnv.__extractedSim.scenario && adminEnv.__extractedSim.scenario.newProfit === 67500,
+    adminEnv.__extractedSim.cleanText === 'Natija:' && adminEnv.__extractedSim.scenario && adminEnv.__extractedSim.scenario.newProfit === 24750,
     'extractSimScenario stripped <<<SIM_SCENARIO>>> block and parsed scenario object'
   );
   assert(adminEnv.__simModalHtml.includes('ai-sim-card') && adminEnv.__simModalHtml.includes('Foyda:'), 'openAiSimulatorModal rendered live Before/After KPI preview card');
@@ -2918,7 +2918,7 @@ function runModernDesignAndEdgeSafetyTests() {
     assert(
       css.includes('--bg:#0b0d14') &&
       css.includes('--green:#10b981') &&
-      css.includes('html,body{max-width:100%;overflow-x:hidden;}') &&
+      css.includes('html,body{max-width:100%;overflow-x:clip;}') &&
       css.includes('max-width:100%') &&
       css.includes('.stats-date-row') &&
       css.includes('.debt-actions-grid') &&
@@ -2965,6 +2965,139 @@ function runModernDesignAndEdgeSafetyTests() {
   }
 }
 
+// =========================================================================
+// 22. 10% OF TOTAL SALES PROFIT & FULL-CODEBASE AUDIT REGRESSION TESTS
+// =========================================================================
+function runProfitTenPercentAndAuditFixesTests() {
+  console.log('\n--- 22. Testing 10% Sales Profit Rule & Full-Codebase Audit Fixes ---');
+  try {
+    // 22A. Admin 10% profit across all products including kapusta, kuksi, cost: 0
+    const pChecks = runAdmin(`({
+      kapusta: calculateItemProfit({ id: 'kapusta', price: 20000, qty: 3 }),
+      kuksi: calculateItemProfit({ id: 'kuksi', price: 35000, qty: 2 }),
+      zeroCost: calculateItemProfit({ id: 'custom', price: 18000, cost: 0, qty: 5 }),
+      orderTotal: calculateOrderProfit({ total: 175000, items: [{ id: 'funchoza', price: 25000, qty: 1 }] }),
+      fmtUndef: fmt(undefined),
+      fmtNaN: fmt(NaN),
+      rate: OWNER_PROFIT_RATE
+    })`);
+    assert(
+      pChecks.rate === 0.1 &&
+      pChecks.kapusta === 6000 &&
+      pChecks.kuksi === 7000 &&
+      pChecks.zeroCost === 9000 &&
+      pChecks.orderTotal === 17500,
+      `Admin calculates 10% owner profit on total sales for all products (${JSON.stringify(pChecks)})`
+    );
+    assert(pChecks.fmtUndef === '0' && pChecks.fmtNaN === '0', 'fmt() safely returns 0 for undefined and NaN');
+
+    // 22B. Dashboard 10% profit & margin even on 100%-consignment days
+    runAdmin(`
+      const __prevO22 = state.orders;
+      const __now22 = new Date().toISOString();
+      const __todayIso22 = getLocalDateString(0);
+      state.orders = [
+        { id: 'cons_today', date: __now22, clientId: 'c1', client: 'Qarz Kafe', total: 300000, payment: 'консигнация', debtPaid: false, partialPaid: 0, status: 'new', items: [{ id: 'funchoza', price: 25000, qty: 12 }] }
+      ];
+      const __mixedOrder = {
+        id: 'mix_1', date: '2026-12-20T10:00:00.000Z', clientId: 'c2', client: 'Mix', total: 100000,
+        payment: 'консигнация', debtPaid: true, debtPaidDate: __todayIso22, debtPaidAt: __todayIso22 + 'T15:00:00.000Z',
+        partialPaid: 40000,
+        paymentHistory: [{ amount: 40000, paidDate: __todayIso22, date: __todayIso22 + 'T11:00:00.000Z' }]
+      };
+      globalThis.__mixCash22 = getDailyCashBreakdown([__mixedOrder], __todayIso22);
+      renderDashboard();
+      globalThis.__dashHtml22 = document.getElementById('dashboardContent').innerHTML;
+      state.orders = __prevO22;
+    `);
+    assert(
+      adminEnv.__dashHtml22.includes('30') && adminEnv.__dashHtml22.includes('000') && adminEnv.__dashHtml22.includes('10%'),
+      'Dashboard displays 10% profit (30 000, 10%) from gross sales even on 100%-consignment day'
+    );
+    assert(
+      adminEnv.__mixCash22.repaidDebtRev === 100000,
+      `getDailyCashBreakdown reconciles mixed partial + final debtPaid remainder on same day (got ${adminEnv.__mixCash22.repaidDebtRev})`
+    );
+
+    // 22C. send-daily-report.js 10% profit + mixed debt repayment reconciliation
+    const reportMod = require('./send-daily-report.js');
+    const repDate = '2026-12-25';
+    const repMetrics = reportMod.calculateDailyReportMetrics([
+      {
+        id: 'r1', date: '2026-12-25T10:00:00+05:00', total: 200000, payment: 'наличные', status: 'done',
+        items: [{ id: 'funchoza', price: 25000, qty: 8 }]
+      },
+      {
+        id: 'r2', date: '2026-12-25T12:00:00+05:00', total: 100000, payment: 'консигнация', debtPaid: false, partialPaid: 0, status: 'new',
+        items: [{ id: 'kapusta', price: 20000, qty: 5 }]
+      },
+      {
+        id: 'r3', date: '2026-12-20T10:00:00+05:00', total: 150000, payment: 'консигнация', debtPaid: true,
+        debtPaidDate: repDate, debtPaidAt: '2026-12-25T16:00:00+05:00', partialPaid: 50000,
+        paymentHistory: [{ amount: 50000, date: repDate, createdAt: '2026-12-25T11:00:00+05:00' }]
+      }
+    ], [{ id: 'funchoza', price: 25000 }, { id: 'kapusta', price: 20000 }], repDate);
+    assert(
+      reportMod.getItemProfit({ id: 'kapusta', price: 20000, qty: 5 }) === 10000 &&
+      repMetrics.todayTotalSales === 300000 &&
+      repMetrics.todayProfit === 30000 &&
+      repMetrics.todayMarginPct === 10 &&
+      repMetrics.debtsCollectedToday === 150000,
+      `send-daily-report.js computes 10% sales profit and reconciles mixed debt repayments (${JSON.stringify({ s: repMetrics.todayTotalSales, p: repMetrics.todayProfit, m: repMetrics.todayMarginPct, d: repMetrics.debtsCollectedToday })})`
+    );
+
+    // 22D. Client getPrice empty-string guard & order status mapping
+    const clEnv22 = makeMockBrowser();
+    const clCtx22 = vm.createContext(clEnv22);
+    vm.runInContext(fs.readFileSync('client.js', 'utf8'), clCtx22);
+    const cpPrice = vm.runInContext(`
+      currentClient = { id: 1, customPrices: { funchoza: '', morkovcha: 19000 } };
+      ({ f: getPrice({ id: 'funchoza', price: 25000 }), m: getPrice({ id: 'morkovcha', price: 25000 }) });
+    `, clCtx22);
+    assert(cpPrice.f === 25000 && cpPrice.m === 19000, 'Client getPrice ignores empty string customPrice and applies valid customPrice');
+    const clSrc = fs.readFileSync('client.js', 'utf8');
+    assert(
+      clSrc.includes("const isDone = o.status === 'done' || o.delivered === true;") &&
+      clSrc.includes("const isCancelled = o.status === 'cancelled';") &&
+      clSrc.includes("o.status === 'accepted' ? 'preparing'"),
+      'Client order history treats accepted as preparing and delivered as completed (not cancelled)'
+    );
+
+    // 22E. Agent updateQty numeric/string ID lookup & stock clamp
+    const agEnv22 = makeMockBrowser();
+    const agCtx22 = vm.createContext(agEnv22);
+    vm.runInContext(fs.readFileSync('agent/agent.js', 'utf8'), agCtx22);
+    const agQty = vm.runInContext(`
+      PRODUCTS = [{ id: 101, name: 'Test', price: 20000, unit: 'кг', step: 0.5, stock: 2 }];
+      cart = {};
+      updateQty('101', 1);
+      updateQty('101', 5);
+      cart[101];
+    `, agCtx22);
+    assert(agQty === 2, `Agent updateQty matches numeric/string ID and clamps to stock (got ${agQty})`);
+
+    // 22F. Service worker safety fixes
+    const swSrc = fs.readFileSync('sw.js', 'utf8');
+    assert(
+      swSrc.includes("CACHE = 'salat-v34'") &&
+      swSrc.includes('!res.redirected') &&
+      swSrc.includes('offlineFallbackResponse()'),
+      'sw.js bumped to salat-v34, skips redirected nav cache writes, and returns offlineFallbackResponse'
+    );
+
+    // 22G. Style.css sticky-safe overflow-x: clip & toast above maps
+    const styleSrc = fs.readFileSync('style.css', 'utf8');
+    assert(
+      styleSrc.includes('html,body{max-width:100%;overflow-x:clip;}') &&
+      styleSrc.includes('z-index:2500') &&
+      styleSrc.includes('.chip {'),
+      'style.css uses overflow-x:clip for sticky headers, raises toast z-index above map, and defines .chip'
+    );
+  } catch (e) {
+    assert(false, 'Profit 10% & audit fixes suite 22 failed', e.stack);
+  }
+}
+
 (async () => {
   await runOrderDatePickerTests();
   await runDeliveryRouteDatePickerTests();
@@ -2972,6 +3105,7 @@ function runModernDesignAndEdgeSafetyTests() {
   await runAiAgentActionsTests();
   await runMultiDeviceAndPermissionsTests();
   runModernDesignAndEdgeSafetyTests();
+  runProfitTenPercentAndAuditFixesTests();
   if (typeof runClientCheckoutRegression === 'function') await runClientCheckoutRegression();
   if (typeof globalThis.__runAdminRulesTest === 'function') await globalThis.__runAdminRulesTest();
   if (typeof globalThis.__runClientRulesTest === 'function') await globalThis.__runClientRulesTest();

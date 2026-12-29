@@ -1,4 +1,4 @@
-const CACHE = 'salat-v33';
+const CACHE = 'salat-v34';
 const ASSETS = [
   './',
   './admin/index.html',
@@ -27,13 +27,26 @@ const CDN_ASSETS = [
   'https://telegram.org/js/telegram-web-app.js'
 ];
 
+const CDN_ORIGINS = new Set([
+  'https://www.gstatic.com',
+  'https://telegram.org',
+  'https://fonts.googleapis.com',
+  'https://fonts.gstatic.com'
+]);
+
 self.addEventListener('install', e => {
   e.waitUntil(
     caches.open(CACHE).then(c => {
       const allToCache = [...ASSETS, ...CDN_ASSETS];
       return Promise.all(
         allToCache.map(asset => {
-          return c.add(asset).catch(err => console.log('Cache fail for', asset, err));
+          const isExternal = /^https?:\/\//i.test(asset);
+          return c.add(asset).catch(() => {
+            if (!isExternal) return;
+            return fetch(new Request(asset, { mode: 'no-cors' }))
+              .then(res => (res ? c.put(asset, res) : undefined))
+              .catch(err => console.log('Cache fail for', asset, err));
+          });
         })
       );
     })
@@ -49,12 +62,31 @@ self.addEventListener('activate', e => {
 });
 
 function getNavigationFallback(urlStr) {
-  const url = urlStr.toLowerCase();
-  if (url.includes('/admin')) return './admin/index.html';
-  if (url.includes('/agent')) return './agent/index.html';
-  if (url.includes('/courier')) return './courier/index.html';
-  if (url.includes('/client') || url.includes('client.html')) return './client.html';
+  try {
+    const reqPath = new URL(urlStr).pathname.toLowerCase();
+    const scopePath = (self.registration && self.registration.scope)
+      ? new URL(self.registration.scope).pathname.toLowerCase()
+      : '/';
+    const relPath = reqPath.startsWith(scopePath) ? reqPath.slice(scopePath.length) : reqPath.replace(/^\/+/, '');
+    if (relPath.startsWith('admin')) return './admin/index.html';
+    if (relPath.startsWith('agent')) return './agent/index.html';
+    if (relPath.startsWith('courier')) return './courier/index.html';
+    if (relPath.startsWith('client')) return './client.html';
+  } catch (e) {
+    const url = String(urlStr || '').toLowerCase();
+    if (url.includes('/admin/')) return './admin/index.html';
+    if (url.includes('/agent/')) return './agent/index.html';
+    if (url.includes('/courier/')) return './courier/index.html';
+    if (url.includes('client.html')) return './client.html';
+  }
   return './';
+}
+
+function offlineFallbackResponse() {
+  return new Response('Offline — internet ulanishi yo\'q', {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+  });
 }
 
 self.addEventListener('fetch', e => {
@@ -80,6 +112,7 @@ self.addEventListener('fetch', e => {
     return;
   }
   const isSameOrigin = reqUrl.origin === self.location.origin;
+  const isTrustedCdn = CDN_ORIGINS.has(reqUrl.origin);
   const normalizedKey = isSameOrigin ? `${reqUrl.origin}${reqUrl.pathname}` : e.request;
 
   // 1. Navigation requests (HTML pages) — Network-First with cache fallback
@@ -87,7 +120,7 @@ self.addEventListener('fetch', e => {
     e.respondWith(
       fetch(e.request)
         .then(res => {
-          if (res && res.status === 200) {
+          if (res && res.status === 200 && !res.redirected) {
             const copy = res.clone();
             caches.open(CACHE).then(cache => cache.put(normalizedKey, copy));
           }
@@ -97,7 +130,9 @@ self.addEventListener('fetch', e => {
           const match = await caches.match(e.request, { ignoreSearch: true });
           if (match) return match;
           const fallbackPath = getNavigationFallback(url);
-          return (await caches.match(fallbackPath, { ignoreSearch: true })) || (await caches.match('./'));
+          return (await caches.match(fallbackPath, { ignoreSearch: true })) ||
+                 (await caches.match('./')) ||
+                 offlineFallbackResponse();
         })
     );
     return;
@@ -116,7 +151,8 @@ self.addEventListener('fetch', e => {
         })
         .catch(async () => {
           return (await caches.match(e.request, { ignoreSearch: true })) ||
-                 (await caches.match(normalizedKey));
+                 (await caches.match(normalizedKey)) ||
+                 offlineFallbackResponse();
         })
     );
     return;
@@ -126,14 +162,16 @@ self.addEventListener('fetch', e => {
   e.respondWith(
     caches.match(e.request, isSameOrigin ? { ignoreSearch: true } : undefined).then(cached => {
       const fetchPromise = fetch(e.request).then(networkResponse => {
-        if (networkResponse && networkResponse.status === 200 && (networkResponse.type === 'basic' || networkResponse.type === 'cors')) {
+        const cacheableBasicOrCors = networkResponse && networkResponse.status === 200 && (networkResponse.type === 'basic' || networkResponse.type === 'cors');
+        const cacheableOpaque = networkResponse && networkResponse.type === 'opaque' && isTrustedCdn;
+        if (cacheableBasicOrCors || cacheableOpaque) {
           const copy = networkResponse.clone();
-          caches.open(CACHE).then(cache => cache.put(normalizedKey, copy));
+          return caches.open(CACHE).then(cache => cache.put(normalizedKey, copy)).then(() => networkResponse);
         }
         return networkResponse;
       }).catch(err => {
         if (cached) return cached;
-        throw err;
+        return offlineFallbackResponse();
       });
 
       if (cached && typeof e.waitUntil === 'function') {

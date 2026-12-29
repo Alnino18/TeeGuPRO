@@ -53,6 +53,7 @@
     .order-header { display: flex; justify-content: space-between; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; gap: 8px; }
     .order-id { font-weight: 800; font-size: 16px; color: var(--accent); }
     .order-date { font-size: 12px; color: var(--text2); }
+    .order-client { font-weight: 700; font-size: 15px; margin-bottom: 4px; overflow-wrap: anywhere; }
     
     .nav-tabs { display: flex; background: var(--bg2); border: 1px solid var(--border); padding: 5px; border-radius: 14px; margin-bottom: 14px; gap: 5px; }
     .nav-tab { flex: 1; padding: 9px 10px; text-align: center; font-size: 13px; font-weight: 700; border-radius: 10px; cursor: pointer; color: var(--text2); transition: 0.18s; }
@@ -61,8 +62,8 @@
     .product-row { display: flex; align-items: center; justify-content: space-between; background: var(--bg3); border: 1px solid var(--border); padding: 11px 12px; border-radius: 13px; margin-bottom: 8px; min-width: 0; }
     .qty-btn { background: rgba(255,255,255,0.08); border: 1px solid var(--border); color: var(--text); width: 32px; height: 32px; border-radius: 9px; font-weight: 800; cursor: pointer; flex-shrink: 0; }
     
-    .toast { position: fixed; bottom: -50px; left: 50%; transform: translateX(-50%); background: var(--bg2); color: white; padding: 12px 20px; border-radius: 100px; font-size: 13px; font-weight: 700; border: 1px solid var(--border); transition: 0.3s; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); max-width: 92vw; text-align: center; }
-    .toast.show { bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
+    .toast { position: fixed; bottom: -120px; left: 50%; transform: translateX(-50%); background: var(--bg2); color: white; padding: 12px 20px; border-radius: 100px; font-size: 13px; font-weight: 700; border: 1px solid var(--border); transition: 0.3s; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); max-width: 92vw; text-align: center; opacity: 0; visibility: hidden; pointer-events: none; }
+    .toast.show { bottom: calc(20px + env(safe-area-inset-bottom, 0px)); opacity: 1; visibility: visible; }
     .toast.success { border-color: var(--green); color: var(--green); }
     .toast.error { border-color: var(--danger); color: var(--danger); }
 
@@ -85,6 +86,7 @@
       #productsList .product-row { margin-bottom: 0; }
       #historyList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
       #historyList .order-card { margin-bottom: 0; }
+      #historyList > div:only-child { grid-column: 1 / -1; }
     }
   </style>
 </head>
@@ -200,8 +202,9 @@
         <button class="btn btn-primary" style="flex:1; padding:10px; font-size:13px;" onclick="getMyLocation()">🎯 Mening joylashuvim</button>
       </div>
       
-      <div id="agentYandexMap" style="flex:1; width:100%; border-radius:12px; overflow:hidden; background:#333; position:relative;">
-        <div id="mapCenterMarker" style="position:absolute; top:50%; left:50%; transform:translate(-50%, -100%); z-index:2000; font-size:32px; pointer-events:none; filter:drop-shadow(0 4px 4px rgba(0,0,0,0.5));">📍</div>
+      <div style="flex:1; width:100%; border-radius:12px; overflow:hidden; background:#333; position:relative;">
+        <div id="agentYandexMap" style="width:100%; height:100%;"></div>
+        <div id="mapCenterMarker" style="position:absolute; top:50%; left:50%; transform:translate(-50%, -100%); z-index:1000; font-size:32px; pointer-events:none; filter:drop-shadow(0 4px 4px rgba(0,0,0,0.5));">📍</div>
       </div>
       
       <div style="margin-top:16px;">
@@ -210,7 +213,7 @@
     </div>
   </div>
 
-  <script src="agent.js?v=10"></script>
+  <script src="agent.js?v=11"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {

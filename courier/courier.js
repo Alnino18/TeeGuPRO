@@ -271,13 +271,21 @@ function logout() {
     courierOrdersUnsub = null;
   }
   localStorage.removeItem('courierAuth');
+  localStorage.removeItem('teegu_cached_courier_orders');
   loggedCourierName = null;
   allCourierOrdersRaw = [];
   myOrders = [];
   deliveredOrders = [];
   routeSummary = null;
+  try { selectedCourierDate = getCourierDateOffsetStr(0); } catch (e) {}
   const pinEl = document.getElementById('courierPin');
   if (pinEl) pinEl.value = '';
+  const ol = document.getElementById('ordersList');
+  if (ol) ol.innerHTML = '';
+  const sb = document.getElementById('routeSummaryBox');
+  if (sb) sb.innerHTML = '';
+  const cb = document.getElementById('cashReconciliationBox');
+  if (cb) cb.innerHTML = '';
   showLoginScreen();
 }
 
@@ -288,7 +296,7 @@ function startOrdersListener() {
     courierOrdersUnsub = null;
   }
   try {
-    const cached = JSON.parse(localStorage.getItem(getCourierOrdersCacheKey()) || localStorage.getItem('teegu_cached_courier_orders') || 'null');
+    const cached = JSON.parse(localStorage.getItem(getCourierOrdersCacheKey()) || 'null');
     if (Array.isArray(cached) && cached.length) {
       allCourierOrdersRaw = cached;
       filterOrdersBySelectedDate();
@@ -299,18 +307,35 @@ function startOrdersListener() {
   courierOrdersUnsub = db.collection('orders')
     .where('courier', '==', loggedCourierName)
     .onSnapshot(snap => {
-      allCourierOrdersRaw = snap.docs.map(d => d.data());
+      const prevRouteMap = new Map();
+      const hadActiveRoute = Boolean(routeSummary && Array.isArray(myOrders) && myOrders.some(o => o && o.stepNum));
+      if (hadActiveRoute) {
+        myOrders.forEach((o, idx) => {
+          if (o && o.id !== undefined) prevRouteMap.set(String(o.id), { idx, stepNum: o.stepNum, distKm: o.distKm });
+        });
+      }
+      allCourierOrdersRaw = snap.docs.map(d => {
+        const data = d.data();
+        if (!data.id) data.id = d.id;
+        return data;
+      });
       filterOrdersBySelectedDate();
+      if (hadActiveRoute && prevRouteMap.size > 0) {
+        myOrders = myOrders.map(o => {
+          const meta = prevRouteMap.get(String(o.id));
+          return meta ? { ...o, stepNum: meta.stepNum, distKm: meta.distKm, _optIdx: meta.idx } : { ...o, _optIdx: 9999 };
+        }).sort((a, b) => a._optIdx - b._optIdx);
+      } else {
+        routeSummary = null;
+      }
       try {
         localStorage.setItem(getCourierOrdersCacheKey(), JSON.stringify(allCourierOrdersRaw));
-        localStorage.setItem('teegu_cached_courier_orders', JSON.stringify(allCourierOrdersRaw));
       } catch (e) {}
-      routeSummary = null;
       renderOrders();
     }, err => {
       console.warn("Courier orders error (using offline cache):", err.message);
       try {
-        const cached = JSON.parse(localStorage.getItem(getCourierOrdersCacheKey()) || localStorage.getItem('teegu_cached_courier_orders') || 'null');
+        const cached = JSON.parse(localStorage.getItem(getCourierOrdersCacheKey()) || 'null');
         if (Array.isArray(cached) && cached.length) {
           allCourierOrdersRaw = cached;
           filterOrdersBySelectedDate();
@@ -696,23 +721,40 @@ function renderCashReconciliation() {
 function markDelivered(id) {
   if(confirm("Buyurtmani topshirganingizni tasdiqlaysizmi?")) {
     const oIdStr = String(id);
+    const nowIso = new Date().toISOString();
     const orderIndex = myOrders.findIndex(x => String(x.id) === oIdStr);
+    let prevOrder = null;
+    let prevRawIdx = -1;
+    let pushedToDelivered = false;
     if (orderIndex !== -1) {
-      const deliveredOrder = { ...myOrders[orderIndex], status: 'done', delivered: true, deliveredAt: new Date().toISOString() };
-      deliveredOrders.unshift(deliveredOrder);
+      prevOrder = { ...myOrders[orderIndex] };
+      const deliveredOrder = { ...myOrders[orderIndex], status: 'done', delivered: true, deliveredAt: nowIso };
+      const deliveredDateStr = getCourierLocalDateStr(nowIso);
+      if (deliveredDateStr === selectedCourierDate) {
+        deliveredOrders.unshift(deliveredOrder);
+        pushedToDelivered = true;
+      }
       myOrders.splice(orderIndex, 1);
       if (allCourierOrdersRaw && allCourierOrdersRaw.length) {
-        const rawIdx = allCourierOrdersRaw.findIndex(x => String(x.id) === oIdStr);
-        if (rawIdx !== -1) {
-          allCourierOrdersRaw[rawIdx] = deliveredOrder;
-        }
+        prevRawIdx = allCourierOrdersRaw.findIndex(x => String(x.id) === oIdStr);
+        if (prevRawIdx !== -1) allCourierOrdersRaw[prevRawIdx] = deliveredOrder;
       }
+      try { localStorage.setItem(getCourierOrdersCacheKey(), JSON.stringify(allCourierOrdersRaw)); } catch (e) {}
     }
     db.collection('orders').doc(oIdStr).update({
       status: 'done',
       delivered: true,
-      deliveredAt: new Date().toISOString()
-    }).catch(err => console.error("Error updating delivered:", err));
+      deliveredAt: nowIso
+    }).catch(err => {
+      console.error("Error updating delivered:", err);
+      if (prevOrder) {
+        myOrders.splice(orderIndex, 0, prevOrder);
+        if (pushedToDelivered) deliveredOrders = deliveredOrders.filter(x => String(x.id) !== oIdStr);
+        if (prevRawIdx !== -1) allCourierOrdersRaw[prevRawIdx] = prevOrder;
+        renderOrders();
+      }
+      showToast("Saqlashda xatolik yuz berdi", 'error');
+    });
     showToast('Buyurtma topshirildi!', 'success');
     renderOrders();
   }

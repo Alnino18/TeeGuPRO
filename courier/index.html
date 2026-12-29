@@ -60,8 +60,8 @@
     .tag { display: inline-block; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; background: rgba(255,255,255,0.1); }
     
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .toast { position: fixed; bottom: -50px; left: 50%; transform: translateX(-50%); background: var(--bg2); color: white; padding: 12px 20px; border-radius: 100px; font-size: 13px; font-weight: 700; border: 1px solid var(--border); transition: 0.3s; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); max-width: 92vw; text-align: center; }
-    .toast.show { bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
+    .toast { position: fixed; bottom: -120px; left: 50%; transform: translateX(-50%); background: var(--bg2); color: white; padding: 12px 20px; border-radius: 100px; font-size: 13px; font-weight: 700; border: 1px solid var(--border); transition: 0.3s; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); max-width: 92vw; text-align: center; opacity: 0; visibility: hidden; pointer-events: none; }
+    .toast.show { bottom: calc(20px + env(safe-area-inset-bottom, 0px)); opacity: 1; visibility: visible; }
     .toast.success { border-color: var(--green); color: var(--green); }
     .toast.error { border-color: var(--danger); color: var(--danger); }
 
@@ -70,8 +70,9 @@
     .container { padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px)); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
     .order-card { min-width: 0; }
     .order-client, .order-address { overflow-wrap: anywhere; }
+    #courierDateInput { font-size: 13px; }
     @media (hover: none) and (pointer: coarse) {
-      .form-input, input, select, textarea { font-size: 16px; }
+      .form-input, input, select, textarea, #courierDateInput { font-size: 16px; }
     }
     @media (max-width: 360px) {
       .container { padding: 12px; }
@@ -121,7 +122,7 @@
           <span style="font-size:12px; font-weight:700; color:var(--text2); display:flex; align-items:center; gap:6px;">
             📅 <span id="courierDateTitle">Bugungi marshrut</span>
           </span>
-          <input type="date" id="courierDateInput" class="form-input" style="width:auto; max-width:100%; padding:6px 10px; font-size:13px; color-scheme:dark; border-radius:8px;" onchange="onCourierDateChange(this.value)">
+          <input type="date" id="courierDateInput" class="form-input" style="width:auto; max-width:100%; padding:6px 10px; color-scheme:dark; border-radius:8px;" onchange="onCourierDateChange(this.value)">
         </div>
         <div style="display:flex; gap:6px;">
           <button id="courierDatePill-yesterday" type="button" class="btn btn-outline" style="padding:6px 10px; font-size:12px; flex:1;" onclick="setCourierDateQuick('yesterday')">Kecha</button>
@@ -147,7 +148,7 @@
   
   <div id="toast" class="toast"></div>
 
-  <script src="courier.js?v=10"></script>
+  <script src="courier.js?v=11"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {

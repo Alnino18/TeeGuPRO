@@ -27,7 +27,16 @@ if(tg && tg.initData) {
   tg.expand();
 }
 
-let tgUser = tg?.initDataUnsafe?.user || { id: Date.now(), first_name: "Клиент", language_code: "ru" };
+const isRealTgUser = Boolean(tg?.initDataUnsafe?.user?.id);
+let tgUser = tg?.initDataUnsafe?.user || (() => {
+  let savedId = null;
+  try { savedId = localStorage.getItem('teegu_client_id'); } catch (e) {}
+  if (!savedId) {
+    savedId = 'web_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+    try { localStorage.setItem('teegu_client_id', savedId); } catch (e) {}
+  }
+  return { id: savedId, first_name: "Клиент", language_code: "ru" };
+})();
 
 const clientLang = (tgUser.language_code === 'uz' || tgUser.language_code === 'uzb') ? 'uz' : 'ru';
 const T = {
@@ -37,7 +46,7 @@ const T = {
     orderError: 'Buyurtmalarni yuklashda xatolik', repeat: 'Qaytarish',
     cartTotal: 'Jami to\'lov:', orderBtn: 'Buyurtma berish',
     statusNew: 'Yangi', statusPreparing: 'Tayyorlanmoqda', statusDelivering: 'Yo\'lda',
-    statusDone: 'Bajarildi', statusCancelled: 'Bekor qilindi',
+    statusDone: 'Bajarildi', statusCancelled: 'Bekor qilindi', cancel: 'Bekor qilish',
     ratePrompt: 'Buyurtmani baholang', orderStr: 'Buyurtma',
     addressPrompt: 'Manzilingizni kiriting', namePrompt: 'Ismingiz', phonePrompt: 'Telefon raqamingiz',
     orderSuccess: 'Buyurtma qabul qilindi!', fillAll: 'Iltimos, barcha maydonlarni to\'ldiring',
@@ -49,7 +58,7 @@ const T = {
     orderError: 'Ошибка загрузки заказов', repeat: 'Повторить',
     cartTotal: 'Итого к оплате:', orderBtn: 'Заказать',
     statusNew: 'Принят', statusPreparing: 'Готовится', statusDelivering: 'В пути',
-    statusDone: 'Завершен', statusCancelled: 'Отменен',
+    statusDone: 'Завершен', statusCancelled: 'Отменен', cancel: 'Отмена',
     ratePrompt: 'Оцените заказ', orderStr: 'Заказ',
     addressPrompt: 'Введите адрес', namePrompt: 'Ваше имя', phonePrompt: 'Ваш телефон',
     orderSuccess: 'Заказ принят!', fillAll: 'Пожалуйста, заполните все поля',
@@ -97,8 +106,9 @@ function validateCartStock() {
     }
     const hasStock = p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock));
     if (hasStock) {
+      const minStep = p.step || 0.5;
       const avail = Math.max(0, Number(p.stock));
-      if (avail <= 0) {
+      if (avail < minStep) {
         delete cart[id];
         changed = true;
       } else if (Number(cart[id]) > avail) {
@@ -141,7 +151,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const chkA = document.getElementById('checkoutAddressLabel');
   if(chkA) chkA.innerText = t.addressPrompt;
   const chkCancel = document.getElementById('checkoutCancelBtn');
-  if(chkCancel) chkCancel.innerText = t.statusCancelled; // Using cancelled text for 'Cancel'
+  if(chkCancel) chkCancel.innerText = t.cancel;
   const chkSub = document.getElementById('checkoutSubmitBtn');
   if(chkSub) chkSub.innerText = t.orderBtn;
 });
@@ -150,10 +160,16 @@ async function init() {
   try {
     const cSnap = await db.collection('clients').where('tgId', '==', tgUser.id).get();
     if(!cSnap.empty) {
-      currentClient = cSnap.docs[0].data();
+      const cDoc = cSnap.docs[0];
+      currentClient = cDoc.data();
+      if (!currentClient.id) currentClient.id = cDoc.id;
       try {
         const oSnap = await db.collection('orders').where('clientId', '==', currentClient.id).get();
-        if (oSnap && !oSnap.empty) clientOrdersCache = oSnap.docs.map(d => d.data());
+        if (oSnap && !oSnap.empty) clientOrdersCache = oSnap.docs.map(d => {
+          const data = d.data();
+          if (!data.id) data.id = d.id;
+          return data;
+        });
       } catch (e2) {}
     }
   } catch(e) {
@@ -215,8 +231,11 @@ async function loadMenu() {
 function fmt(n) { return Number(n).toLocaleString('ru-RU'); }
 
 function getPrice(p) {
-  if (currentClient && currentClient.customPrices && currentClient.customPrices[p.id] !== undefined && currentClient.customPrices[p.id] !== null) {
-    return Number(currentClient.customPrices[p.id]);
+  if (currentClient && currentClient.customPrices) {
+    const cp = currentClient.customPrices[p.id];
+    if (cp !== undefined && cp !== null && cp !== '' && !isNaN(Number(cp))) {
+      return Number(cp);
+    }
   }
   return p.price || 0;
 }
@@ -225,7 +244,8 @@ function renderProducts() {
   const html = products.map(p => {
     const price = getPrice(p);
     const qty = cart[p.id] || 0;
-    const hasCustomPrice = currentClient?.customPrices?.[p.id] ? '<span style="color:var(--orange)">★</span>' : '';
+    const rawCp = currentClient?.customPrices?.[p.id];
+    const hasCustomPrice = (rawCp !== undefined && rawCp !== null && rawCp !== '' && !isNaN(Number(rawCp))) ? '<span style="color:var(--orange)">★</span>' : '';
     
     let qtyControls = '';
     const isOutOfStock = p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock)) && Number(p.stock) < (p.step || 0.5);
@@ -334,23 +354,27 @@ async function submitOrder() {
   
   try {
     // If no currentClient, search by phone or create new
+    const normalizedPhone = '+' + phone.replace(/\D/g, '');
     if(!currentClient) {
-      let formattedPhone = phone;
-      if(!formattedPhone.startsWith('+')) formattedPhone = '+' + formattedPhone.replace(/\D/g, '');
-      
-      const cSnap = await db.collection('clients').where('phone', '==', formattedPhone).get();
+      const cSnap = await db.collection('clients').where('phone', '==', normalizedPhone).get();
       if(!cSnap.empty) {
-        currentClient = cSnap.docs[0].data();
-        currentClient.tgId = tgUser.id;
+        const cDoc = cSnap.docs[0];
+        currentClient = cDoc.data();
+        if (!currentClient.id) currentClient.id = cDoc.id;
         currentClient.name = name;
         currentClient.address = address;
-        await db.collection('clients').doc(String(currentClient.id)).update({ tgId: tgUser.id, name: name, address: address });
+        const clientPatch = { name: name, address: address };
+        if (isRealTgUser) {
+          currentClient.tgId = tgUser.id;
+          clientPatch.tgId = tgUser.id;
+        }
+        await db.collection('clients').doc(String(currentClient.id)).update(clientPatch);
       } else {
         currentClient = {
           id: Date.now(),
           name: name,
           tgId: tgUser.id,
-          phone: formattedPhone,
+          phone: normalizedPhone,
           address: address,
           lat: clientLat || null,
           lng: clientLng || null,
@@ -363,7 +387,7 @@ async function submitOrder() {
       let updates = {};
       if(address !== currentClient.address) { currentClient.address = address; updates.address = address; }
       if(name !== currentClient.name) { currentClient.name = name; updates.name = name; }
-      if(phone && phone !== currentClient.phone) { currentClient.phone = phone; updates.phone = phone; }
+      if(normalizedPhone !== '+' && normalizedPhone !== currentClient.phone) { currentClient.phone = normalizedPhone; updates.phone = normalizedPhone; }
       if(clientLat && clientLng) { 
         currentClient.lat = clientLat; currentClient.lng = clientLng; 
         updates.lat = clientLat; updates.lng = clientLng; 
@@ -394,12 +418,27 @@ async function submitOrder() {
     }
   }
 
+  if (items.length === 0) {
+    if (tg && tg.showAlert) tg.showAlert(t.cartEmpty);
+    else alert(t.cartEmpty);
+    const checkoutBtnReset = document.getElementById('checkoutSubmitBtn');
+    if (checkoutBtnReset) {
+      checkoutBtnReset.disabled = false;
+      checkoutBtnReset.innerText = t.orderBtn;
+    }
+    return;
+  }
+
   // Enforce active dynamic business rules before placing order
   const isCreditMethod = ['консигнация', 'qarz', 'nasiya', 'долг'].includes(String(paymentMethod || '').trim().toLowerCase());
   if (isCreditMethod && currentClient && (!clientOrdersCache || !clientOrdersCache.length)) {
     try {
       const oSnap = await db.collection('orders').where('clientId', '==', currentClient.id).get();
-      if (oSnap && !oSnap.empty) clientOrdersCache = oSnap.docs.map(d => d.data());
+      if (oSnap && !oSnap.empty) clientOrdersCache = oSnap.docs.map(d => {
+        const data = d.data();
+        if (!data.id) data.id = d.id;
+        return data;
+      });
     } catch (e) {}
   }
   const clientRuleRes = evaluateClientOrderRules({
@@ -458,13 +497,14 @@ async function submitOrder() {
         const incVal = (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue && firebase.firestore.FieldValue.increment)
           ? firebase.firestore.FieldValue.increment(-i.qty)
           : newVal;
-        batch.update(prodRef, { stock: incVal });
+        batch.set(prodRef, { stock: incVal }, { merge: true });
       }
     });
     
     batch.set(db.collection('orders').doc(String(order.id)), order);
     await batch.commit();
     pendingStockUpdates.forEach(({ p, newVal }) => { p.stock = newVal; });
+    clientOrdersCache.unshift(order);
     
     try {
       const setSnap = await db.collection('settings').doc('main').get();
@@ -474,11 +514,12 @@ async function submitOrder() {
       
       if(tgToken && tgChatId) {
         const text = buildTgMsg(order);
-        await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`,{
+        const tgRes = await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`,{
           method:'POST',
           headers:{'Content-Type':'application/json'},
           body:JSON.stringify({chat_id:tgChatId, text:text, parse_mode:'HTML'})
         });
+        const tgJson = tgRes && typeof tgRes.json === 'function' ? await tgRes.json().catch(() => null) : null;
         
         // Also send warning if stock drops
         for (const i of order.items) {
@@ -495,11 +536,13 @@ async function submitOrder() {
           fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:tgChatId,text:bigMsg})}).catch(()=>{});
         }
         
-        await db.collection('orders').doc(String(order.id)).update({sent: true});
+        if (tgRes && tgRes.ok && (!tgJson || tgJson.ok !== false)) {
+          await db.collection('orders').doc(String(order.id)).update({sent: true});
+        }
       }
 
       // Send confirmation to the client via Bot
-      if(tgUser && tgUser.id && tgToken) {
+      if(isRealTgUser && tgUser && tgUser.id && tgToken) {
         const clientConfText = clientLang === 'uz'
           ? "✅ Sizning buyurtmangiz qabul qilindi. Tez orada siz bilan bog'lanamiz!"
           : "✅ Ваш заказ принят. Мы свяжемся с вами в ближайшее время!";
@@ -515,12 +558,16 @@ async function submitOrder() {
 
     cart = {};
     saveCartToStorage();
+    const noteEl = document.getElementById('orderNote');
+    if (noteEl) noteEl.value = '';
     updateCart();
     renderProducts();
     closeCheckout();
     switchClientTab('orders');
 
-    if(tg && tg.initData && tg.showConfirm) {
+    if(tg && tg.initData && tg.showAlert) {
+      tg.showAlert(clientLang === 'uz' ? "✅ Buyurtma qabul qilindi!" : "✅ Заказ принят!");
+    } else if (tg && tg.initData && tg.showConfirm) {
       tg.showConfirm(clientLang === 'uz' ? "✅ Buyurtma qabul qilindi!" : "✅ Заказ принят!", function() {});
     }
   } catch(e) {
@@ -595,8 +642,13 @@ function fetchClientOrders() {
     .where('clientId', '==', currentClient.id)
     .onSnapshot(snap => {
       let orders = [];
-      snap.forEach(doc => orders.push(doc.data()));
+      snap.forEach(doc => {
+        const data = doc.data();
+        if (!data.id) data.id = doc.id;
+        orders.push(data);
+      });
       orders.sort((a,b) => new Date(b.date) - new Date(a.date));
+      clientOrdersCache = orders;
       
       if (orders.length === 0) {
         el.innerHTML = `<div style="text-align:center;padding:20px;color:var(--text3)">${t.noOrders}</div>`;
@@ -612,12 +664,15 @@ function fetchClientOrders() {
         const d = new Date(o.date);
         const dateStr = isNaN(d.getTime()) ? '—' : (d.toLocaleDateString('ru-RU', {day:'numeric',month:'short'}) + ' ' + d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}));
         
-        const isActive = ['new', 'preparing', 'delivering'].includes(o.status);
+        const isDone = o.status === 'done' || o.delivered === true;
+        const isCancelled = o.status === 'cancelled';
+        const isActive = !isDone && !isCancelled && ['new', 'accepted', 'preparing', 'delivering'].includes(o.status || 'new');
         let statusHtml = '';
         
         if (isActive) {
+           const normStatus = o.status === 'accepted' ? 'preparing' : (o.status || 'new');
            const steps = ['new', 'preparing', 'delivering'];
-           const stepIndex = steps.indexOf(o.status);
+           const stepIndex = Math.max(0, steps.indexOf(normStatus));
            statusHtml = `
            <div style="background:var(--bg); border-radius:12px; padding:12px; margin-bottom:12px; border:1px solid var(--border)">
              <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
@@ -632,12 +687,12 @@ function fetchClientOrders() {
            `;
         } else {
            // Delivered or Cancelled
-           let badgeColor = o.status==='done' ? 'var(--green)' : 'var(--text2)';
-           let badgeText = o.status==='done' ? t.statusDone : t.statusCancelled;
+           let badgeColor = isDone ? 'var(--green)' : (isCancelled ? 'var(--danger)' : 'var(--text2)');
+           let badgeText = isDone ? t.statusDone : (isCancelled ? t.statusCancelled : t.statusNew);
            
            // ADDING RATING UI
            let ratingHtml = '';
-           if(o.status === 'done' && !o.rating) {
+           if(isDone && !o.rating) {
              ratingHtml = `
                <div style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border); text-align:center;">
                  <div style="font-size:12px; font-weight:600; color:var(--text2); margin-bottom:6px;">${t.ratePrompt}</div>
@@ -646,7 +701,7 @@ function fetchClientOrders() {
                  </div>
                </div>
              `;
-           } else if(o.status === 'done' && o.rating) {
+           } else if(isDone && o.rating) {
              const safeStars = Math.max(0, Math.min(5, Math.round(Number(o.rating) || 0)));
              ratingHtml = `
                <div style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border); text-align:center;">
@@ -683,7 +738,11 @@ function fetchClientOrders() {
 
 window.rateOrder = function(orderId, rating) {
   if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
-  db.collection('orders').doc(String(orderId)).update({ rating: rating });
+  db.collection('orders').doc(String(orderId)).update({ rating: rating }).catch(() => {
+    const msg = clientLang === 'uz' ? 'Baho saqlanmadi. Internetni tekshiring' : 'Не удалось сохранить оценку';
+    if (tg && tg.showAlert) tg.showAlert(msg);
+    else alert(msg);
+  });
 }
 
 window.repeatOrderById = function(orderId) {
@@ -699,14 +758,15 @@ window.repeatOrder = function(itemsJson) {
       const p = products.find(x => String(x.id) === String(i.id));
       if (!p) return;
       const hasStock = p.stock !== undefined && p.stock !== null && p.stock !== '' && !isNaN(Number(p.stock));
-      if (hasStock && Number(p.stock) <= 0) {
+      const minStep = p.step || 0.5;
+      if (hasStock && Number(p.stock) < minStep) {
         return; // out of stock
       }
       let q = Number(i.qty) || 0;
       if (hasStock && q > Number(p.stock)) {
         q = Number(p.stock);
       }
-      if (q > 0) {
+      if (q >= minStep) {
         cart[p.id] = q;
       }
     });
@@ -726,13 +786,30 @@ let clientMapInstance = null;
 
 window.openClientMap = function() {
   document.getElementById('clientMapOverlay').classList.add('open');
-  if (!clientMapInstance && window.ymaps) {
+  const mapStatus = document.getElementById('clientMapStatus');
+  if (!window.ymaps) {
+    if (mapStatus) {
+      mapStatus.style.display = 'block';
+      mapStatus.style.color = 'var(--danger)';
+      mapStatus.textContent = clientLang === 'uz' ? '⚠️ Xarita yuklanmadi. Internetni tekshiring' : '⚠️ Карта не загрузилась. Проверьте интернет';
+    }
+    return;
+  }
+  if (mapStatus) mapStatus.style.display = 'none';
+  if (!clientMapInstance) {
     ymaps.ready(() => {
       clientMapInstance = new ymaps.Map("clientYandexMap", {
         center: [41.2995, 69.2401], // Tashkent default
         zoom: 15,
         controls: ['zoomControl', 'geolocationControl']
       });
+      setTimeout(() => {
+        try {
+          if (clientMapInstance && clientMapInstance.container && typeof clientMapInstance.container.fitToViewport === 'function') {
+            clientMapInstance.container.fitToViewport();
+          }
+        } catch (e) {}
+      }, 380);
       // Try to get user location
       if (ymaps.geolocation) {
         ymaps.geolocation.get({ provider: 'browser', mapStateAutoApply: true }).then(function (result) {
@@ -741,30 +818,40 @@ window.openClientMap = function() {
         }, function () {});
       }
     });
-  } else if (clientMapInstance) {
-    try {
-      if (clientMapInstance.container && typeof clientMapInstance.container.fitToViewport === 'function') {
-        clientMapInstance.container.fitToViewport();
-      }
-    } catch (e) {}
+  } else {
+    setTimeout(() => {
+      try {
+        if (clientMapInstance && clientMapInstance.container && typeof clientMapInstance.container.fitToViewport === 'function') {
+          clientMapInstance.container.fitToViewport();
+        }
+      } catch (e) {}
+    }, 380);
   }
 }
 
 window.detectClientLocation = function() {
-  const showLocMsg = (msg) => {
+  const showLocMsg = (msg, isError) => {
+    const color = isError ? 'var(--danger)' : 'var(--green)';
+    const mapStatus = document.getElementById('clientMapStatus');
+    if (mapStatus) {
+      mapStatus.style.display = 'block';
+      mapStatus.style.color = color;
+      mapStatus.textContent = msg;
+    }
     const locStatus = document.getElementById('locationStatus');
     if (locStatus) {
       locStatus.style.display = 'block';
+      locStatus.style.color = color;
       locStatus.textContent = msg;
     }
     if (typeof showToast === 'function') showToast(msg);
   };
   if (typeof window !== 'undefined' && window.isSecureContext === false) {
-    showLocMsg(clientLang === 'uz' ? '🔒 GPS uchun HTTPS ulanish talab qilinadi' : '🔒 Для GPS требуется защищённое соединение HTTPS');
+    showLocMsg(clientLang === 'uz' ? '🔒 GPS uchun HTTPS ulanish talab qilinadi' : '🔒 Для GPS требуется защищённое соединение HTTPS', true);
     return;
   }
   if (typeof navigator === 'undefined' || !navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== 'function') {
-    showLocMsg(clientLang === 'uz' ? '⚠️ Qurilmada geolokatsiya mavjud emas' : '⚠️ Геолокация недоступна');
+    showLocMsg(clientLang === 'uz' ? '⚠️ Qurilmada geolokatsiya mavjud emas' : '⚠️ Геолокация недоступна', true);
     return;
   }
   const onSuccess = (pos) => {
@@ -773,15 +860,15 @@ window.detectClientLocation = function() {
     if (clientMapInstance && typeof clientMapInstance.setCenter === 'function') {
       clientMapInstance.setCenter([clientLat, clientLng], 16);
     }
-    showLocMsg(clientLang === 'uz' ? '✅ Lokatsiya aniqlandi' : '✅ Геопозиция определена');
+    showLocMsg(clientLang === 'uz' ? '✅ Lokatsiya aniqlandi' : '✅ Геопозиция определена', false);
   };
   const onFinalErr = (err) => {
     if (err && err.code === 1) {
       showLocMsg(clientLang === 'uz'
         ? '📍 Joylashuvga ruxsat berilmagan. Brauzer/telefon sozlamalaridan GPS ruxsatini yoqing'
-        : '📍 Доступ к геолокации запрещён. Разрешите GPS в настройках браузера/телефона');
+        : '📍 Доступ к геолокации запрещён. Разрешите GPS в настройках браузера/телефона', true);
     } else {
-      showLocMsg(clientLang === 'uz' ? '📍 Joylashuvni aniqlab bo\'lmadi' : '📍 Не удалось определить геопозицию');
+      showLocMsg(clientLang === 'uz' ? '📍 Joylashuvni aniqlab bo\'lmadi' : '📍 Не удалось определить геопозицию', true);
     }
   };
   navigator.geolocation.getCurrentPosition(
@@ -839,19 +926,28 @@ window.confirmClientMap = function() {
   closeClientMap();
 }
 
+let _appliedClientThemeVars = new Set();
 function applySharedUiConfig(cfg, appName) {
   if (!cfg || typeof cfg !== 'object') return;
   try { localStorage.setItem('teegu_ui_config', JSON.stringify(cfg)); } catch (e) {}
   const cssLines = [];
   const rootRules = [];
+  const nextVars = new Set();
   Object.entries(cfg.themeVars || {}).forEach(([k, v]) => {
     if (/^--[a-zA-Z0-9-]+$/.test(k) && v) {
+      nextVars.add(k);
       rootRules.push(`${k}: ${v} !important;`);
       if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
         document.documentElement.style.setProperty(k, v);
       }
     }
   });
+  _appliedClientThemeVars.forEach(k => {
+    if (!nextVars.has(k) && typeof document !== 'undefined' && document.documentElement && document.documentElement.style && typeof document.documentElement.style.removeProperty === 'function') {
+      document.documentElement.style.removeProperty(k);
+    }
+  });
+  _appliedClientThemeVars = nextVars;
   if (cfg.layout && cfg.layout.radius) {
     rootRules.push(`--r: ${cfg.layout.radius} !important; --r2: ${cfg.layout.radius} !important;`);
   }

@@ -60,8 +60,10 @@ function getDailyCashBreakdown(ordersList, targetDate = new Date()) {
     if (!o || o.status === 'cancelled') return;
     if (!isConsignmentPayment(o.payment)) return;
     if (Array.isArray(o.paymentHistory) && o.paymentHistory.length) {
+      let alreadyLogged = 0;
       o.paymentHistory.forEach(h => {
         if (!h) return;
+        alreadyLogged += (Number(h.amount) || 0);
         const hd = (h.paidDate && /^\d{4}-\d{2}-\d{2}$/.test(String(h.paidDate).trim()))
           ? parseLocalDate(h.paidDate)
           : (h.date ? new Date(h.date) : null);
@@ -69,6 +71,15 @@ function getDailyCashBreakdown(ordersList, targetDate = new Date()) {
           repaidDebtRev += (Number(h.amount) || 0);
         }
       });
+      if (o.debtPaid && (o.debtPaidDate || o.debtPaidAt)) {
+        const pd = (o.debtPaidDate && /^\d{4}-\d{2}-\d{2}$/.test(String(o.debtPaidDate).trim()))
+          ? parseLocalDate(o.debtPaidDate)
+          : new Date(o.debtPaidAt);
+        const rem = Math.max(0, (Number(o.total) || 0) - alreadyLogged);
+        if (rem > 0 && !isNaN(pd.getTime()) && pd.toDateString() === targetDayStr) {
+          repaidDebtRev += rem;
+        }
+      }
     } else if (o.debtPaid && (o.debtPaidDate || o.debtPaidAt)) {
       const pd = (o.debtPaidDate && /^\d{4}-\d{2}-\d{2}$/.test(String(o.debtPaidDate).trim()))
         ? parseLocalDate(o.debtPaidDate)
@@ -280,6 +291,7 @@ function applyRoleRestrictions() {
   if (btnHeaderSettings) btnHeaderSettings.style.display = isOp ? 'none' : '';
   if (btnHeaderAi) btnHeaderAi.style.display = isOp ? 'none' : '';
   if (rolesCard) rolesCard.style.display = isOp ? 'none' : '';
+  try { if (typeof syncHeaderStickyOffset === 'function') syncHeaderStickyOffset(); } catch (e) {}
 
   if (isOp) {
     const activePage = document.querySelector('.page.active')?.id;
@@ -523,8 +535,10 @@ let realtimeListenersStarted = false;
 let ordersWindowDays = 30;
 let ordersUnsubscribe = null;
 let unpaidOrdersUnsubscribe = null;
+let paidDebtsOrdersUnsubscribe = null;
 let windowedOrdersCache = [];
 let unpaidDebtOrdersCache = [];
+let recentlyPaidDebtOrdersCache = [];
 
 function updateOrdersWindowUI() {
   document.querySelectorAll('.orders-win-pill').forEach(btn => {
@@ -557,6 +571,9 @@ function loadMoreOrdersWindow(extraDays = 30) {
 
 function syncMergedOrders() {
   const byId = new Map();
+  (recentlyPaidDebtOrdersCache || []).forEach(o => {
+    if (o && o.id !== undefined && o.id !== null) byId.set(String(o.id), o);
+  });
   (unpaidDebtOrdersCache || []).forEach(o => {
     if (o && o.id !== undefined && o.id !== null) byId.set(String(o.id), o);
   });
@@ -565,8 +582,8 @@ function syncMergedOrders() {
   });
   state.orders = Array.from(byId.values()).sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
   try { localStorage.setItem('teegu_cached_orders', JSON.stringify(state.orders)); } catch(e) {}
-  try { renderOrdersList(); } catch(e) { console.error("renderOrdersList error:", e); }
-  try { renderClientsList(); } catch(e) { console.error("renderClientsList error:", e); }
+  try { renderOrdersList(document.getElementById('ordersSearch')?.value || '', state.dateFilter); } catch(e) { console.error("renderOrdersList error:", e); }
+  try { renderClientsList(document.getElementById('clientsSearch')?.value || ''); } catch(e) { console.error("renderClientsList error:", e); }
   try { renderStats(); } catch(e) { console.error("renderStats error:", e); }
   try { renderDebts(); } catch(e) { console.error("renderDebts error:", e); }
   try { renderDelivery(); } catch(e) { console.error("renderDelivery error:", e); }
@@ -585,6 +602,10 @@ function attachOrdersListener() {
   if (typeof unpaidOrdersUnsubscribe === 'function') {
     try { unpaidOrdersUnsubscribe(); } catch (e) {}
     unpaidOrdersUnsubscribe = null;
+  }
+  if (typeof paidDebtsOrdersUnsubscribe === 'function') {
+    try { paidDebtsOrdersUnsubscribe(); } catch (e) {}
+    paidDebtsOrdersUnsubscribe = null;
   }
   updateOrdersWindowUI();
 
@@ -605,8 +626,22 @@ function attachOrdersListener() {
         }, err => console.warn('unpaid orders snapshot warn:', err));
       }
     } catch (e) {}
+    try {
+      const paidQuery = db.collection('orders').where('debtPaidAt', '>=', cutoffIso);
+      if (paidQuery && typeof paidQuery.onSnapshot === 'function') {
+        paidDebtsOrdersUnsubscribe = paidQuery.onSnapshot(snap => {
+          recentlyPaidDebtOrdersCache = (snap.docs || []).map(d => {
+            const data = d.data();
+            if (!data.id) data.id = d.id;
+            return data;
+          });
+          if (isOrdersLoaded) syncMergedOrders();
+        }, err => console.warn('paid debts snapshot warn:', err));
+      }
+    } catch (e) {}
   } else {
     unpaidDebtOrdersCache = [];
+    recentlyPaidDebtOrdersCache = [];
     query = query.orderBy('date', 'desc');
   }
 
@@ -650,7 +685,7 @@ function startRealtimeListeners() {
     });
     try { localStorage.setItem('teegu_cached_clients', JSON.stringify(state.clients)); } catch(e) {}
     try { populateClientSelect(); } catch(e) { console.error("populateClientSelect error:", e); }
-    try { renderClientsList(); } catch(e) { console.error("renderClientsList error:", e); }
+    try { renderClientsList(document.getElementById('clientsSearch')?.value || ''); } catch(e) { console.error("renderClientsList error:", e); }
     try { renderDebts(); } catch(e) { console.error("renderDebts error:", e); }
     try { renderDashboard(); } catch(e) { console.error("renderDashboard error:", e); }
   });
@@ -998,7 +1033,9 @@ function commitAdminOrderAndStock(order, client, ruleCheck = {}) {
     }
   });
   batch.set(db.collection('orders').doc(String(order.id)), order);
-  batch.commit();
+  Promise.resolve(batch.commit()).catch(() => {
+    showToast(lang === 'uz' ? 'Saqlashda xatolik' : 'Ошибка сохранения', 'error');
+  });
   if (whLogEntries.length && typeof logWarehouseMovement === 'function') {
     logWarehouseMovement(whLogEntries);
   }
@@ -1133,7 +1170,9 @@ async function sendDaySummary(targetDateParam){
   const debts = (state.orders || []).filter(isDebtOrder);
   const totalDebt = debts.reduce((s,o)=>s+(o.total||0)-(o.partialPaid||0),0);
   const prodTotals={};(PRODUCTS || []).forEach(p=>{prodTotals[p.id]=0;});
-  dayOrders.forEach(o=>(o.items || []).forEach(i=>{if(prodTotals[i.id]!==undefined)prodTotals[i.id]+=i.qty;}));
+  dayOrders.forEach(o=>(o.items || []).forEach(i=>{if(i && prodTotals[i.id]!==undefined)prodTotals[i.id]=roundQty(prodTotals[i.id]+(Number(i.qty)||0));}));
+  const dayGrossSales = dayOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+  const dayProfit = Math.round(dayGrossSales * OWNER_PROFIT_RATE);
   const isUz = lang === 'uz';
   const prodLines=(PRODUCTS || []).map(p=>{
     const pName = isUz && p.nameUz ? p.nameUz : p.name;
@@ -1148,7 +1187,9 @@ async function sendDaySummary(targetDateParam){
     '💵 <b>' + (isUz ? 'Naqd / Klik tushum' : 'Наличные / Клик') + ':</b> ' + fmt(breakdown.immediateCashRev) + ' so\'m',
     '🤝 <b>' + (isUz ? 'Bugun undirilgan qarzlar' : 'Взыскано долгов (сегодня)') + ':</b> ' + fmt(breakdown.repaidDebtRev) + ' so\'m',
     '💰 <b>' + (isUz ? 'JAMI KELIB TUSHGAN TUSHUM' : 'ИТОГО ПОСТУПИЛО (ВЫРУЧКА)') + ':</b> ' + fmt(breakdown.totalRealizedRev) + ' so\'m',
-    '⏳ <b>' + (isUz ? 'Bugun konsignatsiyaga berildi (nasiya)' : 'Отдано под реализацию сегодня') + ':</b> ' + fmt(breakdown.consignmentGivenToday) + ' so\'m (alohida hisob)', '',
+    '⏳ <b>' + (isUz ? 'Bugun konsignatsiyaga berildi (nasiya)' : 'Отдано под реализацию сегодня') + ':</b> ' + fmt(breakdown.consignmentGivenToday) + ' so\'m (alohida hisob)',
+    '🛍️ <b>' + (isUz ? 'Umumiy savdo (obshiy prodaja)' : 'Общие продажи') + ':</b> ' + fmt(dayGrossSales) + ' so\'m',
+    '📈 <b>' + (isUz ? 'Foyda (10% savdodan)' : 'Прибыль (10% от продаж)') + ':</b> ' + fmt(dayProfit) + ' so\'m (10%)', '',
     '📦 <b>' + (isUz ? 'Sotildi' : 'Продано') + ':</b>',
     ...prodLines, '',
     '💸 <b>' + (isUz ? 'Umumiy qarz (konsignatsiya)' : 'Общий долг (консигнация)') + ':</b> ' + fmt(totalDebt) + ' so\'m',
@@ -1190,8 +1231,9 @@ async function sendDaySummary(targetDateParam){
 }
 
 // Avtomatik kunlik xisobot yuborish (har kuni kechki 22:00 da)
+let isAutoSummarySending = false;
 async function checkAutoDailySummary() {
-  if (!appInitialized || !isOrdersLoaded || !state.orders) return;
+  if (!appInitialized || !isOrdersLoaded || !state.orders || isAutoSummarySending) return;
   const d = new Date();
   const targetTime = (state.settings && state.settings.tgSummaryTime) ? state.settings.tgSummaryTime : '22:00';
   const parts = targetTime.split(':').map(Number);
@@ -1206,10 +1248,15 @@ async function checkAutoDailySummary() {
     const todayStr = d.toLocaleDateString('en-CA');
     const lastSent = (state.settings && state.settings.lastAutoSummaryDate) || localStorage.getItem('lastAutoSummary');
     if (lastSent !== todayStr) {
+      isAutoSummarySending = true;
       localStorage.setItem('lastAutoSummary', todayStr);
-      const ok = await sendDaySummary();
-      if (!ok) {
-        localStorage.removeItem('lastAutoSummary');
+      try {
+        const ok = await sendDaySummary();
+        if (!ok) {
+          localStorage.removeItem('lastAutoSummary');
+        }
+      } finally {
+        isAutoSummarySending = false;
       }
     }
   }
@@ -1322,7 +1369,20 @@ function renderOrdersList(filterText='',dateFilter=state.dateFilter){
   list.innerHTML = cardsHtml + moreBtn;
 }
 function filterOrders(v){renderOrdersList(v);}
-function filterByDate(f,el){ordersDisplayLimit=60;document.querySelectorAll('#page-orders .pill:not(.orders-win-pill), #customOrderDate').forEach(p=>p.classList.remove('selected'));if(el)el.classList.add('selected');renderOrdersList(document.getElementById('ordersSearch')?.value||'',f);}
+function filterByDate(f,el){
+  ordersDisplayLimit=60;
+  const nextFilter = f || 'all';
+  document.querySelectorAll('#page-orders .pill:not(.orders-win-pill), #customOrderDate').forEach(p=>p.classList.remove('selected'));
+  if (!f) {
+    const allPill = document.getElementById('pill-all');
+    if (allPill) allPill.classList.add('selected');
+  } else {
+    if (el) el.classList.add('selected');
+    const cd = document.getElementById('customOrderDate');
+    if (cd && el !== cd) cd.value = '';
+  }
+  renderOrdersList(document.getElementById('ordersSearch')?.value||'', nextFilter);
+}
 
 window.updateOrderStatus = function(id, newStatus) {
   const o = state.orders.find(x => x.id == id);
@@ -1468,8 +1528,14 @@ function saveEditOrder(){
   const o=state.orders.find(x=>x.id==editingOrderId);if(!o)return;
   const oldItems = (o.items || []).map(i => ({ id: i.id, qty: parseFloat(i.qty) || 0 }));
   const clientId=document.getElementById('editOrderClient').value;
+  const prevClientId = o.clientId;
   const client=state.clients.find(c=>c.id==clientId);
-  if(clientId&&client){o.clientId=client.id;o.client=client.name;}
+  if(clientId&&client){
+    o.clientId=client.id;
+    o.client=client.name;
+    o.phone=client.phone || o.phone || '';
+    if (client.type) o.type = client.type;
+  }
   const editDateInput = document.getElementById('editOrderDate');
   if (editDateInput && editDateInput.value && /^\d{4}-\d{2}-\d{2}$/.test(editDateInput.value.trim())) {
     const parts = editDateInput.value.trim().split('-').map(Number);
@@ -1500,8 +1566,13 @@ function saveEditOrder(){
     const eqEl=document.getElementById('eqty-'+p.id);
     const qty=eqEl?(parseFloat(eqEl.textContent)||0):0;
     if(qty<=0)return null;
+    const prevIt = (o.items || []).find(it => it && String(it.id) === String(p.id));
+    const clientChanged = String(prevClientId) !== String(o.clientId);
     const cp = client?.customPrices?.[p.id];
-    const price = (cp !== undefined && cp !== null && cp !== '') ? Number(cp) : (Number(p.price)||0);
+    const hasCp = cp !== undefined && cp !== null && cp !== '' && !isNaN(Number(cp));
+    const price = (!clientChanged && prevIt && Number(prevIt.price) > 0)
+      ? Number(prevIt.price)
+      : (hasCp ? Number(cp) : (Number(p.price) || 0));
     return {...p,price,qty};
   }).filter(Boolean);
   if (!newItems.length) {
@@ -1517,7 +1588,16 @@ function saveEditOrder(){
     delete o.debtPaidDate;
   } else if (wasConsignment && wasDebtPaid) {
     const paidSoFar = Math.max(Number(o.partialPaid) || 0, prevTotal);
-    o.debtPaid = newTotal <= paidSoFar;
+    o.partialPaid = paidSoFar;
+    if (newTotal <= paidSoFar) {
+      o.debtPaid = true;
+    } else {
+      o.debtPaid = false;
+      delete o.debtPaidAt;
+      delete o.debtPaidDate;
+    }
+  } else if (wasConsignment && !wasDebtPaid) {
+    o.debtPaid = newTotal <= (Number(o.partialPaid) || 0);
   } else if (!wasConsignment) {
     o.debtPaid = false;
     o.partialPaid = 0;
@@ -1528,7 +1608,11 @@ function saveEditOrder(){
     newItems.forEach(i => { deltas[i.id] = (deltas[i.id] || 0) - (parseFloat(i.qty) || 0); });
     applyOrderStockDeltas(deltas, 'order_edit', o.id, o.client);
   }
-  o.items=newItems;o.total=newTotal;o.sent=false;
+  const itemsChanged = JSON.stringify(oldItems) !== JSON.stringify(newItems.map(i => ({ id: i.id, qty: parseFloat(i.qty) || 0 })));
+  if (itemsChanged || prevTotal !== newTotal || String(prevClientId) !== String(o.clientId)) {
+    o.sent = false;
+  }
+  o.items=newItems;o.total=newTotal;
   db.collection('orders').doc(String(o.id)).set(o); closeModal('editOrderModal');
   try { renderOrdersList(document.getElementById('ordersSearch')?.value || ''); renderDelivery(); renderDebts(); renderDashboard(); updateBadges(); } catch(e) {}
   showToast('✅ '+(lang==='uz'?'Saqlandi':'Сохранено'),'success');
@@ -1589,7 +1673,7 @@ function printInvoice(id){
   const html=`<div style="font-family:'Rubik',sans-serif;max-width:600px;margin:0 auto;padding:32px;color:#111;">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:24px;border-bottom:2px solid #7c6af7;padding-bottom:16px;">
       <div>
-        <div style="font-family:'Nunito',sans-serif;font-size:28px;font-weight:900;background:linear-gradient(135deg,#7c6af7,#56d4a0);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;">🥗 СалатПро</div>
+        <div style="font-family:'Outfit',sans-serif;font-size:28px;font-weight:900;color:#111;">🥗 TeeGu.PRO</div>
         <div style="font-size:13px;color:#888;margin-top:2px;">Система управления заказами</div>
       </div>
       <div style="text-align:right;">
@@ -1612,7 +1696,7 @@ function printInvoice(id){
     </div>
     <table style="width:100%;border-collapse:collapse;margin-bottom:20px;">
       <thead>
-        <tr style="background:#7c6af7;color:white;">
+        <tr style="background:#eef0ff;color:#111;border-bottom:2px solid #6d5dfc;">
           <th style="padding:10px 14px;text-align:left;border-radius:8px 0 0 0;font-size:13px;">#</th>
           <th style="padding:10px 14px;text-align:left;font-size:13px;">Продукт</th>
           <th style="padding:10px 14px;text-align:center;font-size:13px;">Кол-во</th>
@@ -1637,12 +1721,18 @@ function printInvoice(id){
       </tfoot>
     </table>
     <div style="text-align:center;font-size:12px;color:#aaa;border-top:1px solid #eee;padding-top:14px;">
-      Спасибо за заказ! · СалатПро · ${new Date().getFullYear()}
+      Спасибо за заказ! · TeeGu.PRO · ${new Date().getFullYear()}
     </div>
   </div>`;
-  document.getElementById('print-area').innerHTML=html;
+  const pa = document.getElementById('print-area');
+  if (!pa) return;
+  pa.innerHTML = html;
+  const clearPrint = () => { if (pa) pa.innerHTML = ''; };
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('afterprint', clearPrint, { once: true });
+  }
   window.print();
-  setTimeout(()=>{document.getElementById('print-area').innerHTML='';},2000);
+  setTimeout(clearPrint, 10000);
 }
 
 // DEBTS
@@ -1901,7 +1991,7 @@ function renderDebts(){
     const safeCid = String(cid).replace(/[^a-zA-Z0-9_-]/g, '');
     const ageColor = data.ageDays >= 15 ? 'var(--danger)' : (data.ageDays >= 8 ? 'var(--orange)' : 'var(--green)');
     const ageBg = data.ageDays >= 15 ? 'rgba(247,90,90,0.14)' : (data.ageDays >= 8 ? 'rgba(247,168,74,0.14)' : 'rgba(86,212,160,0.14)');
-    const remindedToday = Boolean(data.lastDebtReminderAt && data.lastDebtReminderAt.startsWith(todayIso));
+    const remindedToday = Boolean(data.lastDebtReminderAt && getPaymentEntryDateStr(null, data.lastDebtReminderAt) === todayIso);
     const promiseExpired = Boolean(data.promiseDate && data.promiseDate < todayIso);
     const promiseText = data.promiseDate
       ? `📅 ${data.promiseDate}${promiseExpired ? ' ⚠️' : ''}`
@@ -2081,25 +2171,27 @@ async function sendDebtReminder(clientId) {
   const data = byClient[String(clientId)];
   if (!data) {
     showToast(lang === 'uz' ? 'Qarz topilmadi' : 'Долг не найден', 'error');
-    return;
+    return false;
   }
   if (!data.tgId) {
     showToast(lang === 'uz' ? 'Mijozda Telegram ID kiritilmagan' : 'У клиента не указан Telegram ID', 'error');
-    return;
+    return false;
   }
   try {
     const ok = await sendTelegramDebtMessage(data.tgId, data.name, data.remaining, data.ageDays);
     if (!ok) {
       showToast(lang === 'uz' ? 'Telegramga yuborishda xatolik' : 'Ошибка отправки в Telegram', 'error');
-      return;
+      return false;
     }
     const nowIso = new Date().toISOString();
     if (data.clientObj) data.clientObj.lastDebtReminderAt = nowIso;
     await db.collection('clients').doc(String(clientId)).set({ lastDebtReminderAt: nowIso }, { merge: true });
     showToast(`📩 ${data.name} ga eslatma yuborildi`, 'success');
     renderDebts();
+    return true;
   } catch (e) {
     showToast(e?.message || 'Telegram xatoligi', 'error');
+    return false;
   }
 }
 
@@ -2109,17 +2201,17 @@ async function sendOverdueDebtReminders() {
   const targets = Object.entries(byClient).filter(([, d]) =>
     d.isOverdue &&
     Boolean(d.tgId) &&
-    !(d.lastDebtReminderAt && d.lastDebtReminderAt.startsWith(todayIso))
+    !(d.lastDebtReminderAt && getPaymentEntryDateStr(null, d.lastDebtReminderAt) === todayIso)
   );
 
   if (!targets.length) {
     showToast(lang === 'uz' ? "Bugun eslatma yuboriladigan 8+ kunlik qarzdor topilmadi" : 'Нет должников (8+ дней) для отправки', 'info');
-    return;
+    return false;
   }
   if (!confirm(lang === 'uz'
     ? `${targets.length} ta 8+ kunlik qarzdorga Telegram eslatma yuborilsinmi?`
     : `Отправить Telegram-напоминание ${targets.length} должникам (8+ дней)?`)) {
-    return;
+    return false;
   }
 
   const btn = document.getElementById('btnBulkDebtReminder');
@@ -2149,8 +2241,10 @@ async function sendOverdueDebtReminders() {
   renderDebts();
   if (sent > 0) {
     showToast(`✅ ${sent} ta qarzdorga eslatma yuborildi${failed ? ` (${failed} ta xato)` : ''}`, 'success');
+    return true;
   } else {
     showToast(lang === 'uz' ? 'Eslatmalar yuborilmadi' : 'Не удалось отправить', 'error');
+    return false;
   }
 }
 function openFullDebtPay(clientId, remaining, name) {
@@ -2289,6 +2383,10 @@ function applyPartialPayment(){
   const res = applyPartialPaymentForClient(partialClientId, paid, dateEl ? dateEl.value : '');
   partialClientId = null;
   closeModal('partialPayModal');
+  if (!res || !res.ok) {
+    showToast('⚠️ ' + (lang==='uz'?"To'lanmagan qarz topilmadi":'Неоплаченный долг не найден'), 'error');
+    return;
+  }
   const shownAmount = res.applied > 0 ? res.applied : paid;
   showToast(`✅ ${fmt(shownAmount)} so'm (${formatPaymentDate(res.payInfo.dateStr)}) ${lang==='uz'?"qo'shildi":'зачислено'}`,'success');
 }
@@ -2401,7 +2499,19 @@ function populateClientSelect(){
   const editSel=document.getElementById('editOrderClient');
   const optsHtml=(state.clients || []).map(c=>`<option value="${c.id}">${escapeHTML(c.name || 'Mijoz')} (${escapeHTML(c.type || 'кафе')})</option>`).join('');
   if(sel){
-    sel.onchange = () => { renderProductsGrid(); updateSummary(); };
+    sel.onchange = () => {
+      const chosen = (state.clients || []).find(c => String(c.id) === String(sel.value));
+      const phoneEl = document.getElementById('clientPhone');
+      const typeEl = document.getElementById('clientType');
+      if (chosen) {
+        if (phoneEl) phoneEl.value = chosen.phone || '';
+        if (typeEl && chosen.type) typeEl.value = chosen.type;
+      } else {
+        if (phoneEl) phoneEl.value = '';
+      }
+      renderProductsGrid();
+      updateSummary();
+    };
     const cur=sel.value;
     sel.innerHTML=`<option value="">${lang==='uz'?'— Mijozni tanlang —':'— Выберите клиента —'}</option>`+optsHtml;
     if(cur)sel.value=cur;
@@ -2466,7 +2576,9 @@ function deleteClient(id){
     }
     batch.delete(db.collection('orders').doc(String(o.id)));
   });
-  batch.commit();
+  Promise.resolve(batch.commit()).catch(() => {
+    showToast(lang === 'uz' ? 'Saqlashda xatolik' : 'Ошибка сохранения', 'error');
+  });
   showToast('🗑 '+(lang==='uz'?"O'chirildi":'Удалён'),'info');
   syncClientsToSheets(true);
 }
@@ -2510,7 +2622,9 @@ function saveEditClient(){
   const batch = db.batch();
   batch.set(db.collection('clients').doc(String(editingClientId)), c);
   state.orders.forEach(o=>{if(o.clientId==editingClientId){ batch.update(db.collection('orders').doc(String(o.id)), {client: name}); }});
-  batch.commit(); closeModal('editClientModal');
+  Promise.resolve(batch.commit()).catch(() => {
+    showToast(lang === 'uz' ? 'Saqlashda xatolik' : 'Ошибка сохранения', 'error');
+  }); closeModal('editClientModal');
   showToast('✅ '+(lang==='uz'?'Saqlandi':'Сохранено'),'success');
   syncClientsToSheets(true);
 }
@@ -2564,7 +2678,18 @@ function saveNewClient(){
   });
   
   const nc = {id:Date.now(),name,phone:document.getElementById('newClientPhone').value.trim(),type:document.getElementById('newClientType').value,address:document.getElementById('newClientAddress').value.trim(),createdAt:new Date().toISOString(), customPrices};
+  state.clients = Array.isArray(state.clients) ? state.clients : [];
+  if (!state.clients.some(c => String(c.id) === String(nc.id))) state.clients.push(nc);
   db.collection('clients').doc(String(nc.id)).set(nc);
+  try {
+    populateClientSelect();
+    const sel = document.getElementById('clientSelect');
+    if (sel) sel.value = String(nc.id);
+    const phoneEl = document.getElementById('clientPhone');
+    if (phoneEl) phoneEl.value = nc.phone || '';
+    const typeEl = document.getElementById('clientType');
+    if (typeEl && nc.type) typeEl.value = nc.type;
+  } catch (e) {}
   closeModal('newClientModal');showToast('✅ '+name,'success');
 }
 
@@ -2592,22 +2717,19 @@ function renderStats(){
     const todayO=orders.filter(o=>o.date&&new Date(o.date).toDateString()===today);
     const todayBreakdown = getDailyCashBreakdown(activeAllOrders, new Date());
     const todayRev = todayBreakdown.totalRealizedRev;
-    const totalRev = orders.reduce((s,o)=>{
-      if (isConsignmentPayment(o.payment)) {
-        return s + (o.debtPaid ? (Number(o.total) || 0) : (Number(o.partialPaid) || 0));
-      }
-      return s + (Number(o.total) || 0);
-    }, 0);
+    const totalRev = orders.reduce((s,o)=>s+(Number(o.total)||0), 0);
+    const totalProfit = Math.round(totalRev * OWNER_PROFIT_RATE);
     const sg = document.getElementById('statsGrid');
     if (sg) sg.innerHTML=`
       <div class="stat-card"><div class="stat-val">${orders.length}</div><div class="stat-label">${T[lang].totalOrders}</div></div>
       <div class="stat-card"><div class="stat-val">${todayO.length}</div><div class="stat-label">${T[lang].todayOrders}</div></div>
-      <div class="stat-card"><div class="stat-val" style="font-size:16px">${fmt(totalRev)}</div><div class="stat-label">${T[lang].totalRev}</div></div>
-      <div class="stat-card"><div class="stat-val" style="font-size:16px">${fmt(todayRev)}</div><div class="stat-label">${T[lang].todayRev}</div></div>`;
-    renderAvgStats();renderWeekCompare();renderChart();renderForecast();renderTopClients();renderMonthlyReport();renderSeasonality();
+      <div class="stat-card"><div class="stat-val" style="font-size:16px">${fmt(totalRev)}</div><div class="stat-label">${lang==='uz'?'Umumiy savdo':'Общие продажи'}</div></div>
+      <div class="stat-card"><div class="stat-val" style="font-size:16px;color:var(--green)">+${fmt(totalProfit)}</div><div class="stat-label">${lang==='uz'?'Foyda (10%)':'Прибыль (10%)'}</div></div>`;
+    renderAvgStats();renderTopClients();renderMonthlyReport();
   } finally {
     state.orders = originalOrders;
   }
+  renderWeekCompare();renderChart();renderForecast();renderSeasonality();
 
   const ps={};
   (PRODUCTS||[]).forEach(p=>{
@@ -2693,10 +2815,11 @@ function renderAvgStats(){
 function renderWeekCompare(){
   const wcEl=document.getElementById('weekCompare'); if(!wcEl) return;
   const now=new Date();
+  const endOfToday=new Date(now);endOfToday.setHours(23,59,59,999);
   const startThisWeek=new Date(now);startThisWeek.setDate(now.getDate()-(now.getDay()+6)%7);startThisWeek.setHours(0,0,0,0);
   const startLastWeek=new Date(startThisWeek);startLastWeek.setDate(startThisWeek.getDate()-7);
   const active=(state.orders||[]).filter(o=>o&&o.status!=='cancelled'&&o.date&&!isNaN(new Date(o.date).getTime()));
-  const thisWeekO=active.filter(o=>new Date(o.date)>=startThisWeek);
+  const thisWeekO=active.filter(o=>{const od=new Date(o.date);return od>=startThisWeek && od<=endOfToday;});
   const lastWeekO=active.filter(o=>new Date(o.date)>=startLastWeek&&new Date(o.date)<startThisWeek);
   const thisRev=thisWeekO.reduce((s,o)=>s+(Number(o.total)||0),0);
   const lastRev=lastWeekO.reduce((s,o)=>s+(Number(o.total)||0),0);
@@ -2915,7 +3038,7 @@ function renderProductsSettings(){
           <input type="number" id="pcost-${i}" value="${p.cost||0}" class="form-input" style="padding:8px 10px;font-size:13px" onchange="updateProductCost(${i},this.value)">
         </div>
       </div>
-      ${p.price&&(p.cost||0)>0?`<div style="margin-top:6px;font-size:12px;color:var(--green)">Маржа: ${fmt(p.price-(p.cost||0))} so'm (${Math.round((p.price-(p.cost||0))/p.price*100)}%)</div>`:''}
+      ${Number(p.price) > 0 ? `<div style="margin-top:6px;font-size:12px;color:var(--green)">${lang==='uz'?'Foyda (10% savdodan)':'Прибыль (10% от продаж)'}: <b>${fmt(Math.round((Number(p.price) || 0) * OWNER_PROFIT_RATE))} so'm</b> / ${escapeHTML(p.unit || 'кг')}</div>` : ''}
     </div>`;
   }).join('');
 }
@@ -2924,21 +3047,30 @@ function updateProductPrice(idx,val){
   const newPrice=parseInt(val)||0;if(newPrice<=0)return;
   const p=PRODUCTS[idx];if(!p)return;
   p.price=newPrice;saveProducts();
-  if(confirm(lang==='uz'?`Eski buyurtmalarni qayta hisoblash? (${p.name})`:`Пересчитать старые заказы по новой цене? (${p.name})`)){
-    const batch = db.batch();
-    let changed = 0;
+  if(confirm(lang==='uz'?`Ochiq yangi buyurtmalarni qayta hisoblash? (${p.name})`:`Пересчитать открытые новые заказы по новой цене? (${p.name})`)){
+    let batch = db.batch();
+    let opsInBatch = 0;
+    const commits = [];
     (state.orders || []).forEach(o=>{
-      if (!o || o.status === 'cancelled') return;
+      if (!o || o.status !== 'new' || o.delivered || o.debtPaid) return;
+      const cl = (state.clients || []).find(c => String(c.id) === String(o.clientId));
+      const cp = cl?.customPrices?.[p.id];
+      if (cp !== undefined && cp !== null && cp !== '') return;
       const items = Array.isArray(o.items) ? o.items : [];
-      const item=items.find(i=>i.id===p.id);
+      const item=items.find(i=>i && String(i.id)===String(p.id));
       if(item){
         item.price=newPrice;
         o.total=items.reduce((s,i)=>s+(Number(i.qty)||0)*(Number(i.price)||0),0);
         batch.update(db.collection('orders').doc(String(o.id)), { items: o.items, total: o.total });
-        changed++;
+        opsInBatch++;
+        if (opsInBatch >= 450) {
+          commits.push(batch.commit().catch(()=>{}));
+          batch = db.batch();
+          opsInBatch = 0;
+        }
       }
     });
-    if(changed > 0) batch.commit().catch(()=>{});
+    if(opsInBatch > 0) commits.push(batch.commit().catch(()=>{}));
     save();
   }
   renderProductsGrid();renderProductsSettings();
@@ -3066,6 +3198,8 @@ function loadSettings(){
   const s=state.settings;
   if(s.tgToken)document.getElementById('tgToken').value=s.tgToken;
   if(s.tgChatId)document.getElementById('tgChatId').value=s.tgChatId;
+  const bizPhoneEl = document.getElementById('bizPhone');
+  if(bizPhoneEl) bizPhoneEl.value = s.phone || '';
   const timeEl = document.getElementById('tgSummaryTime');
   if(timeEl) timeEl.value = s.tgSummaryTime || '22:00';
   const geminiEl = document.getElementById('geminiApiKey');
@@ -3077,6 +3211,8 @@ function saveSettings(){
   if (!requireAdminRole()) return;
   state.settings.tgToken=document.getElementById('tgToken').value.trim();
   state.settings.tgChatId=document.getElementById('tgChatId').value.trim();
+  const bizPhoneEl = document.getElementById('bizPhone');
+  if(bizPhoneEl) state.settings.phone = bizPhoneEl.value.trim();
   const timeEl = document.getElementById('tgSummaryTime');
   if(timeEl) state.settings.tgSummaryTime = timeEl.value || '22:00';
   const geminiEl = document.getElementById('geminiApiKey');
@@ -3091,61 +3227,36 @@ function saveSettings(){
 async function testTelegram(){saveSettings();const{tgToken,tgChatId}=state.settings;if(!tgToken||!tgChatId){showToast('⚠️','error');return;}try{const r=await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:tgChatId,text:'🥗 <b>СалатПро</b> – тест ✅',parse_mode:'HTML'})});if((await r.json()).ok)showToast('✅ Telegram OK!','success');else showToast('❌','error');}catch(e){showToast('❌','error');}}
 
 
-// UTILS
-function fmt(n){return Math.round(n).toLocaleString('ru-RU');}
 // ==================== FOYDA VA MARJA QOIDALARI ====================
-// 1. Funchoza & Morkovcha (Sabzi):
-//    - 20 000 so'm narx uchun -> 1 kg ga 3 000 so'm foyda
-//    - 22 000 so'm narx uchun -> 1 kg ga 4 000 so'm foyda
-//    - 25 000 so'm narx uchun -> 1 kg ga 5 000 so'm foyda
-// 2. Sol ogurtsy (Tuzlangan bodring):
-//    - 20 000 so'm narx uchun -> 1 kg ga 5 000 so'm foyda
-//    - 15 000 so'm narx uchun -> 1 kg ga 3 000 so'm foyda
-// 3. Boshqa mahsulotlar: agar tannarx kiritilgan bo'lsa -> (narx - tannarx) * kg
+// Umumiy savdodan (obshiy prodaja) 10% — egasining foydasi
+const OWNER_PROFIT_RATE = 0.10;
+
+function fmt(n){return Math.round(Number(n) || 0).toLocaleString('ru-RU');}
+
 function calculateItemProfit(item, prodFallback = null) {
-  const id = (item.id || '').toLowerCase();
-  const name = (item.name || '').toLowerCase();
-  const nameUz = (item.nameUz || '').toLowerCase();
-  const price = Math.round(item.price || 0);
+  if (!item) return 0;
+  const price = Number(item.price) || 0;
   const qty = parseFloat(item.qty || 0) || 0;
-  if (qty <= 0) return 0;
-
-  // 1. Funchoza yoki Morkovcha (Sabzi)
-  if (id === 'funchoza' || id === 'morkovcha' || 
-      name.includes('фунчоз') || name.includes('морков') || 
-      nameUz.includes('funchoz') || nameUz.includes('sabzi')) {
-    if (price <= 20000) return 3000 * qty;
-    if (price <= 22000) return 4000 * qty;
-    return 5000 * qty; // 25000 va undan yuqori
-  }
-
-  // 2. Sol ogurtsy (Tuzlangan bodring)
-  if (id === 'sologurc' || name.includes('сол') || name.includes('огурц') || nameUz.includes('tuzlangan')) {
-    if (price <= 15000) return 3000 * qty;
-    return 5000 * qty; // 20000 va undan yuqori
-  }
-
-  // 3. Boshqa mahsulotlar uchun (agar tannarxi bo'lsa)
-  const cost = item.cost > 0 ? item.cost : (prodFallback?.cost > 0 ? prodFallback.cost : 0);
-  if (cost > 0 && price > cost) {
-    return (price - cost) * qty;
-  }
-  return 0;
+  if (qty <= 0 || price <= 0) return 0;
+  return Math.round(price * qty * OWNER_PROFIT_RATE);
 }
 
 function calculateOrderProfit(order) {
-  if (!order) return 0;
-  let profit = 0;
+  if (!order || order.status === 'cancelled') return 0;
+  const explicitTotal = Number(order.total);
+  if (!isNaN(explicitTotal) && explicitTotal > 0) {
+    return Math.round(explicitTotal * OWNER_PROFIT_RATE);
+  }
+  let gross = 0;
   try {
     (order.items || []).forEach(i => {
       if (!i) return;
-      const p = (PRODUCTS || []).find(x => x && x.id === i.id);
-      profit += calculateItemProfit(i, p);
+      gross += (Number(i.price) || 0) * (parseFloat(i.qty || 0) || 0);
     });
-  } catch(e) {
+  } catch (e) {
     return 0;
   }
-  return profit;
+  return Math.round(gross * OWNER_PROFIT_RATE);
 }
 
 // ==================== DASHBOARD ====================
@@ -3275,19 +3386,18 @@ function renderDashboard(){
   const todayRev=todayBreakdown.totalRealizedRev;
   const todayCount=todayOrders.length;
   
-  let todayProfit = 0;
-  todayOrders.forEach(o => {
-    todayProfit += calculateOrderProfit(o);
-  });
-  const todayMarginPct = todayRev > 0 ? Math.round((todayProfit / todayRev) * 100) : 0;
+  const todayGrossSales = todayOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+  const todayProfit = Math.round(todayGrossSales * OWNER_PROFIT_RATE);
+  const todayMarginPct = todayGrossSales > 0 ? Math.round((todayProfit / todayGrossSales) * 100) : 0;
 
   const todayDelivered=todayOrders.filter(o=>o.delivered || o.status === 'done').length;
   const allDebts=activeOrders.filter(isDebtOrder);
   const totalDebt=allDebts.reduce((s,o)=>s+((Number(o.total)||0)-(Number(o.partialPaid)||0)),0);
-  const debtClients=new Set(allDebts.map(o=>o.clientId)).size;
+  const debtClients=new Set(allDebts.map(o=>String(o.clientId ?? o.client ?? '')).filter(Boolean)).size;
   const unsent=activeOrders.filter(o=>!o.sent).length;
   const weekStart=new Date(now);weekStart.setDate(now.getDate()-(now.getDay()+6)%7);weekStart.setHours(0,0,0,0);
-  const weekOrders=activeOrders.filter(o=>new Date(o.date)>=weekStart);
+  const endOfToday=new Date(now);endOfToday.setHours(23,59,59,999);
+  const weekOrders=activeOrders.filter(o=>{const od=new Date(o.date);return od>=weekStart && od<=endOfToday;});
   let weekRev = 0;
   for (let i = 0; i < 7; i++) {
     const d = new Date(now);
@@ -3296,12 +3406,9 @@ function renderDashboard(){
       weekRev += getDailyCashBreakdown(activeOrders, d).totalRealizedRev;
     }
   }
-  
-  let weekProfit = 0;
-  weekOrders.forEach(o => {
-    weekProfit += calculateOrderProfit(o);
-  });
-  const weekMarginPct = weekRev > 0 ? Math.round((weekProfit / weekRev) * 100) : 0;
+  const weekGrossSales = weekOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+  const weekProfit = Math.round(weekGrossSales * OWNER_PROFIT_RATE);
+  const weekMarginPct = weekGrossSales > 0 ? Math.round((weekProfit / weekGrossSales) * 100) : 0;
   
   const prodToday={};PRODUCTS.forEach(p=>prodToday[p.id]=0);
   todayOrders.forEach(o=>(o.items||[]).forEach(i=>{if(i && prodToday[i.id]!==undefined)prodToday[i.id]+=(Number(i.qty)||0);}));
@@ -3339,18 +3446,18 @@ function renderDashboard(){
       <div style="background:linear-gradient(135deg,rgba(124,106,247,.2),rgba(86,212,160,.1));border:1px solid rgba(124,106,247,.3);border-radius:16px;padding:12px;text-align:center">
         <div style="font-size:10px;color:var(--text2);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">${lang==='uz'?'Bugun tushum (Kassa)':'Сегодня (Касса)'}</div>
         <div style="font-size:22px;font-weight:900;color:var(--accent2)">${fmt(todayRev)}</div>
-        <div style="font-size:10px;color:var(--text3);margin-top:2px;margin-bottom:6px">so'm · ${todayCount} ${lang==='uz'?'ta':'шт'}</div>
-        <div style="background:rgba(86,212,160,.15);border-radius:8px;padding:6px;margin-top:4px">
-            <div style="font-size:9px;color:var(--text2);text-transform:uppercase">${lang==='uz'?'Sof foyda (Marja)':'Чистая прибыль (Маржа)'}</div>
+        <div style="font-size:10px;color:var(--text3);margin-top:2px;margin-bottom:6px">${lang==='uz'?'Savdo':'Продажи'}: ${fmt(todayGrossSales)} · ${todayCount} ${lang==='uz'?'ta':'шт'}</div>
+        <div style="background:rgba(16,185,129,.14);border-radius:8px;padding:6px;margin-top:4px">
+            <div style="font-size:9px;color:var(--text2);text-transform:uppercase">${lang==='uz'?'Sof foyda (10%)':'Прибыль (10%)'}</div>
             <div style="font-size:16px;font-weight:900;color:var(--green)">+${fmt(todayProfit)} <span style="font-size:11px;font-weight:600">(${todayMarginPct}%)</span></div>
         </div>
       </div>
       <div style="background:linear-gradient(135deg,rgba(90,180,247,.15),rgba(124,106,247,.1));border:1px solid rgba(90,180,247,.3);border-radius:16px;padding:12px;text-align:center">
         <div style="font-size:10px;color:var(--text2);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">${lang==='uz'?'Hafta tushum':'Эта неделя'}</div>
         <div style="font-size:22px;font-weight:900;color:var(--blue)">${fmt(weekRev)}</div>
-        <div style="font-size:10px;color:var(--text3);margin-top:2px;margin-bottom:6px">so'm</div>
-        <div style="background:rgba(86,212,160,.15);border-radius:8px;padding:6px;margin-top:4px">
-            <div style="font-size:9px;color:var(--text2);text-transform:uppercase">${lang==='uz'?'Sof foyda (Marja)':'Чистая прибыль (Маржа)'}</div>
+        <div style="font-size:10px;color:var(--text3);margin-top:2px;margin-bottom:6px">${lang==='uz'?'Savdo':'Продажи'}: ${fmt(weekGrossSales)}</div>
+        <div style="background:rgba(16,185,129,.14);border-radius:8px;padding:6px;margin-top:4px">
+            <div style="font-size:9px;color:var(--text2);text-transform:uppercase">${lang==='uz'?'Sof foyda (10%)':'Прибыль (10%)'}</div>
             <div style="font-size:16px;font-weight:900;color:var(--green)">+${fmt(weekProfit)} <span style="font-size:11px;font-weight:600">(${weekMarginPct}%)</span></div>
         </div>
       </div>
@@ -3442,21 +3549,32 @@ function renderMap(){
   }
   const mapsBtn=document.getElementById('openMapsBtn');
   if(mapsBtn&&routeClients.length>=1){
-    const wps=routeClients.map(c=>`${c.lat},${c.lng}`).join('~');
-    mapsBtn.href=`https://yandex.ru/maps/?rtext=${wps}`;
+    if (routeClients.length === 1) {
+      mapsBtn.href = `https://yandex.ru/maps/?rtext=~${routeClients[0].lat},${routeClients[0].lng}`;
+    } else {
+      const wps = routeClients.map(c => `${c.lat},${c.lng}`).join('~');
+      mapsBtn.href = `https://yandex.ru/maps/?rtext=${wps}`;
+    }
     mapsBtn.style.display='flex';
   } else if(mapsBtn){mapsBtn.style.display='none';}
+  const allInfoEl = document.getElementById('allCoordsInfo');
+  if (allInfoEl) {
+    allInfoEl.textContent = clientsWithCoords.length
+      ? `${lang === 'uz' ? 'Koordinatali mijozlar' : 'Клиентов с координатами'}: ${clientsWithCoords.length}`
+      : (lang === 'uz' ? "Mijozlar bo'limidagi 🗺️ tugmasi orqali koordinata qo'shing" : 'Добавьте координаты клиентам через кнопку 🗺️ в списке клиентов');
+  }
   if(!window.ymaps){
-    const scr=document.createElement('script');
-    scr.src='https://api-maps.yandex.ru/2.1/?lang=ru_RU';
-    scr.onload=()=>{
-      ymaps.ready(()=>initYandexMap(clientsWithCoords,routeClients));
-    };
-    document.head.appendChild(scr);
+    if (!document.querySelector('script[src*="api-maps.yandex.ru"]')) {
+      const scr=document.createElement('script');
+      scr.src='https://api-maps.yandex.ru/2.1/?apikey=7db4b1da-3bb3-47a8-afc7-eab9e6d97c36&lang=ru_RU';
+      scr.onload=()=>{ ymaps.ready(()=>initYandexMap(clientsWithCoords,routeClients)); };
+      document.head.appendChild(scr);
+    }
   } else if(!mapInstance){
     ymaps.ready(()=>initYandexMap(clientsWithCoords,routeClients));
   } else {
     updateYandexMarkers(clientsWithCoords,routeClients);
+    try { if (mapInstance.container && typeof mapInstance.container.fitToViewport === 'function') mapInstance.container.fitToViewport(); } catch (e) {}
   }
 }
 function initYandexMap(all,route){
@@ -3526,7 +3644,7 @@ function syncHeaderStickyOffset() {
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   const __onViewportChange = () => {
     syncHeaderStickyOffset();
-    try { if (mapInstance && typeof mapInstance.invalidateSize === 'function') mapInstance.invalidateSize(); } catch (e) {}
+    try { if (mapInstance && mapInstance.container && typeof mapInstance.container.fitToViewport === 'function') mapInstance.container.fitToViewport(); } catch (e) {}
     try { if (adminPickerMapInstance && adminPickerMapInstance.container && typeof adminPickerMapInstance.container.fitToViewport === 'function') adminPickerMapInstance.container.fitToViewport(); } catch (e) {}
   };
   window.addEventListener('resize', __onViewportChange);
@@ -3621,10 +3739,6 @@ function updateOnlineIndicator(){
     el.nextSibling.textContent = ' ' + (isOnline ? onlineTxt : offlineTxt);
   }
 }
-if (typeof window !== 'undefined') {
-  window.addEventListener('online', updateOnlineIndicator);
-  window.addEventListener('offline', updateOnlineIndicator);
-}
 async function flushOfflineQueue(){
   if(!offlineQueue.length)return;
   const tgCfg = getTelegramConfig();
@@ -3644,7 +3758,9 @@ async function flushOfflineQueue(){
     localStorage.setItem('offlineQueue',JSON.stringify(offlineQueue));
     const batch = db.batch();
     sent.forEach(qid => batch.update(db.collection('orders').doc(String(qid)), {sent:true}));
-    batch.commit();
+    Promise.resolve(batch.commit()).catch(() => {
+      showToast(lang === 'uz' ? 'Saqlashda xatolik' : 'Ошибка сохранения', 'error');
+    });
     showToast(`✅ ${sent.length} ${lang==='uz'?'ta yuborildi':'отправлено (оффлайн очередь)'}`, 'success');
   }
 }
@@ -3679,6 +3795,7 @@ function resetOrder(){
   state.selectedPayment='наличные';
   const cs=document.getElementById('clientSelect');if(cs)cs.value='';
   const cp=document.getElementById('clientPhone');if(cp)cp.value='';
+  const ct=document.getElementById('clientType');if(ct)ct.value='кафе';
   const on=document.getElementById('orderNote');if(on)on.value='';
   const sb=document.getElementById('summaryBlock');if(sb)sb.style.display='none';
   renderProductsGrid();
@@ -4151,7 +4268,8 @@ async function callGemini(apiKey, systemPrompt, userMessage, chatHistory = []) {
   const lastTurn = contents[contents.length - 1];
   if (lastTurn && lastTurn.role === 'user') {
     if (lastTurn.parts[0].text.trim() !== String(userMessage).trim()) {
-      lastTurn.parts[0].text += '\n' + userMessage;
+      contents.pop();
+      contents.push({ role: 'user', parts: [{ text: userMessage }] });
     }
   } else {
     contents.push({
@@ -4171,7 +4289,7 @@ async function callGemini(apiKey, systemPrompt, userMessage, chatHistory = []) {
     }
   };
 
-  const models = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+  const models = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
   const keysToTry = (apiKey && DEFAULT_GEMINI_API_KEY && apiKey !== DEFAULT_GEMINI_API_KEY)
     ? [apiKey, DEFAULT_GEMINI_API_KEY]
     : [apiKey || DEFAULT_GEMINI_API_KEY];
@@ -4405,7 +4523,7 @@ ${JSON.stringify(businessContext, null, 2)}
 
 QOIDALAR:
 1. Foydalanuvchi qaysi tilda yozsa (o'zbekcha yoki ruscha), o'sha tilda javob bering.
-2. Ma'lumotlardagi aniq raqamlarga, summalar (so'm), sklad qoldig'iga (kg), tovar nomlari va mijozlarga tayanib gapiring. Hech qanday raqamni to'qimang.
+2. Ma'lumotlardagi aniq raqamlarga, summalar (so'm), sklad qoldig'iga (kg), tovar nomlari va mijozlarga tayanib gapiring. Hech qanday raqamni to'qimang. MUHIM: Egasi foydasi (sof foyda) barcha mahsulotlar bo'yicha **umumiy savdodan (obshiy prodaja) qat'iy 10%** deb hisoblanadi.
 3. Javobni chiroyli va qulay qilib formatlang: emojilar, qalin shriftlar (**bold**), ro'yxatlar ishlating.
 4. Agar "Ertaga nima tayyorlaymiz?" deb so'ralsa, oxirgi kunlar sotuv hajmi va hozirgi sklad qoldig'ini hisobga olib, har bir salat bo'yicha tavsiya qilingan kg miqdorini aniq raqamlar bilan yozib bering.
 5. Qarzlar bo'yicha gap ketganda, eng katta qarzdorlarni va telefon raqamlarini ko'rsating.
@@ -4440,7 +4558,7 @@ Qo'llab-quvvatlanadigan action turlari:
 - {"type":"send_warehouse_tg"}
 - {"type":"optimize_route"}
 - {"type":"export_excel"}
-- {"type":"open_broadcast","template":"pricelist|promo|null"}
+- {"type":"open_broadcast","template":"pricelist|price_update|new_product|holiday|promo|null"}
 (Faqat foydalanuvchi amal yoki amaliy reja so'raganda qaytaring; aniq ID larni JSON kontekstdagi "faolBuyurtmalar", "engKattaQarzdorlar", "omborQoldigi", "kuryerlar", "mijozlarRoYxati" dan oling).${uiContextBlock}`;
 
     const aiResponse = await callGemini(apiKey, systemPrompt, text, prevHistory);
@@ -4743,8 +4861,9 @@ function renderLabelModalContent() {
       </div>`;
   }).join('');
 
-  const now = new Date(o.date || new Date());
-  const dateStr = now.toLocaleDateString('ru-RU') + ' ' + now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const now = new Date(o.date || Date.now());
+  const validNow = isNaN(now.getTime()) ? new Date() : now;
+  const dateStr = validNow.toLocaleDateString('ru-RU') + ' ' + validNow.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   const orderNum = 'INV-' + String(o.id).slice(-4);
 
   const labelsHtml = [];
@@ -4801,7 +4920,12 @@ function printGeneratedLabels() {
   if (!printArea) return;
 
   printArea.innerHTML = preview.innerHTML;
+  const clearLblPrint = () => { if (printArea) printArea.innerHTML = ''; };
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('afterprint', clearLblPrint, { once: true });
+  }
   window.print();
+  setTimeout(clearLblPrint, 10000);
   closeModal('labelModal');
   showToast(lang === 'uz' ? '🖨️ Chop etishga yuborildi' : '🖨️ Отправлено на печать', 'success');
 }
@@ -5145,6 +5269,9 @@ function loadBroadcastTemplate(type) {
   } else if (type === 'holiday') {
     titleInput.value = `🌙 BAYRAM JADVALI VA YETKAZIB BERISH`;
     bodyInput.value = `Hurmatli do'konlar va hamkorlar!\nYaqinlashib kelayotgan bayram munosabati bilan oshxonamiz va kuryerlarimiz ish rejasini ma'lum qilamiz.\n\nDo'koningizda salatlar uzilishlarsiz bo'lishi uchun bayramoldi buyurtmalarni 1 kun oldin berishingizni so'raymiz!\n\nSizga tinchlik va baraka tilaymiz! 🥗`;
+  } else if (type === 'promo') {
+    titleInput.value = `🎁 MAXSUS AKSIYA — TeeGu.PRO`;
+    bodyInput.value = `Hurmatli hamkorlar!\nBugun va ertaga yirik buyurtmalar uchun maxsus chegirma va qulay yetkazib berish shartlari amal qiladi.\n\nBatafsil ma'lumot va buyurtma uchun: ${state.settings.phone || '+998 ...'}`;
   }
 
   updateBroadcastPreview();
@@ -5163,7 +5290,7 @@ function updateBroadcastPreview() {
 
   let previewHtml = '';
   if (title) previewHtml += `<div style="font-weight:900;font-size:15px;margin-bottom:8px;color:var(--accent);">${escapeHTML(title)}</div>`;
-  if (body) previewHtml += `<div>${escapeHTML(body).replace(/\n/g, '<br>')}</div>`;
+  if (body) previewHtml += `<div>${escapeHTML(body).replace(/&lt;b&gt;([\s\S]*?)&lt;\/b&gt;/gi, '<b>$1</b>').replace(/\n/g, '<br>')}</div>`;
   previewBox.innerHTML = previewHtml;
 }
 
@@ -5209,7 +5336,8 @@ async function sendTelegramBroadcast() {
     return;
   }
 
-  const fullText = `<b>${escapeHTML(title || '')}</b>\n\n${body || ''}`;
+  const safeBody = escapeHTML(body || '').replace(/&lt;b&gt;([\s\S]*?)&lt;\/b&gt;/gi, '<b>$1</b>');
+  const fullText = `<b>${escapeHTML(title || '')}</b>\n\n${safeBody}`;
 
   sendBtn.disabled = true;
   sendBtn.innerHTML = '📤 Yuborilmoqda...';
@@ -5530,7 +5658,7 @@ function saveWarehouseBatch() {
       ? firebase.firestore.FieldValue.increment(addQty)
       : newVal;
     const ownMinStock = (p.minStock !== undefined && p.minStock !== null && p.minStock !== '' && !isNaN(Number(p.minStock))) ? Number(p.minStock) : 5;
-    batch.update(ref, { stock: incVal, minStock: ownMinStock });
+    batch.set(ref, { stock: incVal, minStock: ownMinStock }, { merge: true });
 
     logs.push({
       productId: p.id,
@@ -5548,7 +5676,9 @@ function saveWarehouseBatch() {
     return;
   }
 
-  batch.commit();
+  Promise.resolve(batch.commit()).catch(() => {
+    showToast(lang === 'uz' ? 'Sklad saqlashda xatolik' : 'Ошибка сохранения склада', 'error');
+  });
   logWarehouseMovement(logs);
   closeModal('warehouseBatchModal');
   renderWarehouse();
@@ -5831,7 +5961,7 @@ function persistUiConfig(pushSnapshotBefore) {
   aiUiConfig.updatedAt = Date.now();
   const clean = cloneUiConfig(aiUiConfig);
   try { localStorage.setItem('teegu_ui_config', JSON.stringify(clean)); } catch (e) {}
-  try { db.collection('settings').doc('main').set({ uiConfig: clean }, { merge: true }); } catch (e) {}
+  try { db.collection('settings').doc('main').set({ uiConfig: clean }, { mergeFields: ['uiConfig'] }); } catch (e) {}
 }
 
 function updateAiUiAccessButtons() {
@@ -6365,7 +6495,10 @@ function revertSingleUiItem(cat, key) {
     if (ORIGINAL_UI_TEXTS[key] !== undefined) {
       try {
         const el = document.querySelector(key);
-        if (el) el.textContent = ORIGINAL_UI_TEXTS[key];
+        if (el) {
+          const tSpan = typeof el.querySelector === 'function' ? el.querySelector('.t') : null;
+          (tSpan || el).textContent = ORIGINAL_UI_TEXTS[key];
+        }
       } catch (e) {}
     }
     delete aiUiConfig.renames[key];
@@ -7086,52 +7219,37 @@ function simulatePriceScenario(params = {}) {
 
   let oldRevenue = 0;
   let newRevenue = 0;
-  let oldProfit = 0;
-  let newProfit = 0;
+  let newRevenueAtOldQty = 0;
   let oldQty = 0;
   let newQty = 0;
 
   targets.forEach(row => {
     const q = row.qty;
     const origPrice = row.avgPrice || row.basePrice || 0;
-    const origUnitProfit = row.avgUnitProfit;
     const rawNewPrice = origPrice * (1 + (Number(priceDeltaPct) || 0) / 100) + (Number(priceDeltaAbs) || 0);
     const finalNewPrice = Math.max(0, Math.round(rawNewPrice * (1 - (Number(discountPct) || 0) / 100)));
     const newQ = Math.max(0, Math.round(q * (1 + (Number(volumeElasticityPct) || 0) / 100) * 10) / 10);
-
-    let newUnitProfit = origUnitProfit;
-    if (finalNewPrice !== origPrice) {
-      if (row.explicitCost > 0) {
-        newUnitProfit = finalNewPrice - row.explicitCost;
-      } else {
-        newUnitProfit = origUnitProfit + (finalNewPrice - origPrice);
-      }
-    }
 
     oldQty += q;
     newQty += newQ;
     oldRevenue += q * origPrice;
     newRevenue += newQ * finalNewPrice;
-    oldProfit += q * origUnitProfit;
-    newProfit += newQ * newUnitProfit;
+    newRevenueAtOldQty += q * finalNewPrice;
   });
 
   oldRevenue = Math.round(oldRevenue);
   newRevenue = Math.round(newRevenue);
-  oldProfit = Math.round(oldProfit);
-  newProfit = Math.round(newProfit);
+  const oldProfit = Math.round(oldRevenue * OWNER_PROFIT_RATE);
+  const newProfit = Math.round(newRevenue * OWNER_PROFIT_RATE);
 
   const profitDelta = newProfit - oldProfit;
   const revenueDelta = newRevenue - oldRevenue;
   const profitDeltaPct = oldProfit > 0 ? Math.round((profitDelta / oldProfit) * 1000) / 10 : 0;
 
-  // Break-even churn tolerance: max volume loss % before profit drops below baseline
-  let unitMarginAfter = newQty > 0 ? (newProfit / newQty) : 0;
-  let breakEvenDropPct = 0;
-  if (oldProfit > 0 && unitMarginAfter > 0 && oldQty > 0) {
-    const breakEvenQty = oldProfit / unitMarginAfter;
-    breakEvenDropPct = Math.round(((oldQty - breakEvenQty) / oldQty) * 1000) / 10;
-  }
+  // Revenue-based break-even churn tolerance (avoids mixing kg + шт units)
+  const breakEvenDropPct = (oldRevenue > 0 && newRevenueAtOldQty > 0)
+    ? Math.max(0, Math.round(((newRevenueAtOldQty - oldRevenue) / newRevenueAtOldQty) * 1000) / 10)
+    : 0;
 
   return {
     productId,
@@ -7233,8 +7351,10 @@ function updateAiSimulatorPreview() {
     newProfit: res.newProfit,
     breakEvenDropPct: res.breakEvenDropPct,
     recommendation: res.profitDelta >= 0
-      ? (lang==='uz' ? 'Bu ssenariy foydali — mijozlarning ' + res.breakEvenDropPct + '% gacha ketishini ham bemalol qoplaydi.' : 'Сценарий прибыльный — покрывает отток до ' + res.breakEvenDropPct + '% объёма.')
-      : (lang==='uz' ? 'Ehtiyot bo\'ling: bu kombinatsiya sof foydani kamaytiradi.' : 'Осторожно: при таком объеме чистая прибыль падает.')
+      ? (res.breakEvenDropPct > 0
+        ? (lang==='uz' ? 'Bu ssenariy foydali — hajm ' + res.breakEvenDropPct + '% gacha tushsa ham 10% foyda saqlanadi.' : 'Сценарий прибыльный — покрывает снижение объёма до ' + res.breakEvenDropPct + '%.')
+        : (lang==='uz' ? 'Bu ssenariy 10% savdo foydasini oshiradi.' : 'Этот сценарий увеличивает прибыль (10% от продаж).'))
+      : (lang==='uz' ? 'Ehtiyot bo\'ling: bu kombinatsiya 10% sof foydani kamaytiradi.' : 'Осторожно: этот сценарий снижает прибыль (10% от продаж).')
   });
 }
 
@@ -7655,10 +7775,10 @@ function getOrderLatLng(o) {
 }
 
 function getNextPendingDeliveryOrder() {
-  const today = new Date().toDateString();
-  let pending = (state.orders || []).filter(o => o && o.date && new Date(o.date).toDateString() === today && !o.delivered && o.status !== 'done' && o.status !== 'cancelled');
+  const targetDate = state.deliveryDate || getLocalDateString(0);
+  let pending = (state.orders || []).filter(o => o && o.date && isDateMatching(o.date, targetDate) && !o.delivered && o.status !== 'done' && o.status !== 'cancelled');
   if (!pending.length) return null;
-  if (typeof adminOptimizedRoute !== 'undefined' && adminOptimizedRoute && Array.isArray(adminOptimizedRoute.sortedOrders) && (!adminOptimizedRoute.date || isDateMatching(adminOptimizedRoute.date, getLocalDateString(0)))) {
+  if (typeof adminOptimizedRoute !== 'undefined' && adminOptimizedRoute && Array.isArray(adminOptimizedRoute.sortedOrders) && (!adminOptimizedRoute.date || isDateMatching(adminOptimizedRoute.date, targetDate))) {
     const rankMap = new Map();
     adminOptimizedRoute.sortedOrders.forEach((so, idx) => rankMap.set(String(so.id), { idx, stepNum: so.stepNum }));
     pending = pending.slice().map(o => {
@@ -7695,7 +7815,7 @@ function replaceSpokenNumberWords(normText) {
 
   // 2. Dictionaries for tokens
   const tensMap = {
-    "o'n": 10, "on": 10, "o'nta": 10, "onta": 10, "desyat": 10,
+    "o'n": 10, "o'nta": 10, "onta": 10, "desyat": 10,
     "yigirma": 20, "yigirmata": 20, "dvadsat": 20, "dvadtsat": 20,
     "o'ttiz": 30, "ottiz": 30, "o'ttizta": 30, "ottizta": 30, "tridsat": 30, "tridtsat": 30,
     "qirq": 40, "qirqta": 40, "sorok": 40,
@@ -8250,7 +8370,7 @@ async function confirmDriveVoiceOrder(sendToForm = false) {
       items,
       total,
       payment,
-      note: '🎙️ Rulda ovozli buyurtma',
+      note: currentDriveParsedOrder.note || '🎙️ Rulda ovozli buyurtma',
       sent: false,
       sentSheets: false,
       debtPaid: !['консигнация','qarz','nasiya','долг'].includes((payment||'').toLowerCase()),
@@ -8304,6 +8424,9 @@ function renderAiVoiceOrderCard(vo, msgIdx) {
     const p = (PRODUCTS || []).find(x => String(x.id) === String(it.id));
     return `${p?.emoji || '🥗'} ${escapeHTML(p?.nameUz || p?.name || it.id)}: <b>${Number(it.qty)} ${escapeHTML(p?.unit || 'kg')}</b>`;
   }).join(' · ');
+  const saveBtn = vo._saved
+    ? `<span class="ai-agent-action-status">✅ ${lang==='uz'?'Saqlangan':'Сохранено'}</span>`
+    : `<button class="chip" style="margin:0;padding:6px 10px;font-size:11px;background:rgba(16,185,129,0.2);color:var(--green);border-color:rgba(16,185,129,0.4);" onclick="commitVoiceOrderFromChat(${msgIdx})">✅ Darhol Saqlash</button>`;
   return `
     <div class="drive-parsed-box">
       <div style="font-size:11px;font-weight:800;color:var(--accent2);">🎙️ TAYYOR BUYURTMA QORALAMASI</div>
@@ -8311,7 +8434,7 @@ function renderAiVoiceOrderCard(vo, msgIdx) {
       <div style="font-size:12px;margin-top:2px;">${itemsDesc}</div>
       <div class="row" style="gap:6px;margin-top:8px;">
         <button class="chip" style="margin:0;padding:6px 10px;font-size:11px;" onclick="fillOrderFormFromVoiceChat(${msgIdx})">🚗 Rulda oynasida ochish</button>
-        <button class="chip" style="margin:0;padding:6px 10px;font-size:11px;background:rgba(86,212,160,0.2);color:#56d4a0;border-color:rgba(86,212,160,0.4);" onclick="commitVoiceOrderFromChat(${msgIdx})">✅ Darhol Saqlash</button>
+        ${saveBtn}
       </div>
     </div>
   `;
@@ -8604,13 +8727,17 @@ async function executeAgentAction(act) {
       }
       case 'send_debt_reminder': {
         if (act.target === 'overdue' || (!act.clientId && !act.clientName)) {
-          await sendOverdueDebtReminders();
-          return { ok: true, message: isUz ? 'Eslatmalar yuborish yakunlandi' : 'Рассылка напоминаний выполнена' };
+          const okAll = await sendOverdueDebtReminders();
+          return okAll
+            ? { ok: true, message: isUz ? 'Eslatmalar yuborildi' : 'Напоминания отправлены' }
+            : { ok: false, message: isUz ? 'Eslatma yuborilmadi yoki bekor qilindi' : 'Не отправлено или отменено' };
         }
         const cl = resolveAgentClient(act.clientId, act.clientName);
         if (!cl) return { ok: false, message: isUz ? 'Mijoz topilmadi' : 'Клиент не найден' };
-        await sendDebtReminder(cl.id);
-        return { ok: true, message: `${cl.name}: ${isUz ? 'eslatma yuborildi' : 'напоминание отправлено'}` };
+        const okOne = await sendDebtReminder(cl.id);
+        return okOne
+          ? { ok: true, message: `${cl.name}: ${isUz ? 'eslatma yuborildi' : 'напоминание отправлено'}` }
+          : { ok: false, message: `${cl.name}: ${isUz ? 'eslatma yuborilmadi' : 'не удалось отправить'}` };
       }
       case 'adjust_stock': {
         const prod = resolveAgentProduct(act.productId, act.productName || act.product);
@@ -8664,18 +8791,22 @@ async function executeAgentAction(act) {
           if (isNaN(price) || price < 0) return { ok: false, message: isUz ? 'Narx noto\'g\'ri' : 'Неверная цена' };
           cl.customPrices[prod.id] = price;
         }
-        await db.collection('clients').doc(String(cl.id)).set({ customPrices: cl.customPrices }, { merge: true });
+        await db.collection('clients').doc(String(cl.id)).set({ customPrices: cl.customPrices }, { mergeFields: ['customPrices'] });
         try { renderClientsList(); renderProductsGrid(); } catch (e) {}
         return { ok: true, message: `${cl.name} (${prod.nameUz || prod.name}): ${act.price === null || act.price === '' ? (isUz ? "standart narx" : 'стандарт') : fmt(Number(act.price)) + " so'm"}` };
       }
       case 'send_day_summary': {
         const dateStr = normalizeAgentDateInput(act.date);
-        await sendDaySummary(dateStr || undefined);
-        return { ok: true, message: isUz ? 'Kunlik hisobot yuborildi' : 'Дневной отчёт отправлен' };
+        const okSum = await sendDaySummary(dateStr || undefined);
+        return okSum
+          ? { ok: true, message: isUz ? 'Kunlik hisobot yuborildi' : 'Дневной отчёт отправлен' }
+          : { ok: false, message: isUz ? 'Hisobot yuborilmadi' : 'Отчёт не отправлен' };
       }
       case 'send_warehouse_tg': {
-        await sendWarehouseToTelegram();
-        return { ok: true, message: isUz ? 'Sklad qoldig\'i yuborildi' : 'Остатки склада отправлены' };
+        const okWh = await sendWarehouseToTelegram();
+        return okWh
+          ? { ok: true, message: isUz ? 'Sklad qoldig\'i yuborildi' : 'Остатки склада отправлены' }
+          : { ok: false, message: isUz ? 'Sklad hisoboti yuborilmadi' : 'Отчёт склада не отправлен' };
       }
       case 'optimize_route': {
         if (typeof showPage === 'function') showPage('delivery');
@@ -8771,4 +8902,3 @@ async function runAllAiAgentActions(msgIdx) {
 
 // ==================== BOOTSTRAP (after all declarations) ====================
 verifyAuth();
-if ('serviceWorker' in navigator) { navigator.serviceWorker.register('../sw.js').catch(() => {}); }

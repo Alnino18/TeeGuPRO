@@ -6,22 +6,24 @@
 <meta name="theme-color" content="#1a1a2e">
 <title>TeeGu - Заказ</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="https://api-maps.yandex.ru/2.1/?lang=ru_RU" type="text/javascript"></script>
+<script src="https://api-maps.yandex.ru/2.1/?apikey=7db4b1da-3bb3-47a8-afc7-eab9e6d97c36&lang=ru_RU" type="text/javascript"></script>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=28">
+<link rel="stylesheet" href="style.css?v=29">
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 <style>
     :root {
     --bg: var(--tg-theme-bg-color, #09090f);
     --bg2: var(--tg-theme-secondary-bg-color, #12121e);
+    --card: var(--tg-theme-secondary-bg-color, #141926);
     --text: var(--tg-theme-text-color, #f5f5fc);
     --text2: var(--tg-theme-hint-color, #a3a3c2);
+    --bg3: color-mix(in srgb, var(--text) 8%, var(--bg2));
     --accent: var(--tg-theme-button-color, #7b61ff);
     --accent2: #00e5ff;
-    --border: var(--tg-theme-secondary-bg-color, #2a2a46);
+    --border: color-mix(in srgb, var(--text) 12%, transparent);
   }
-  html, body { max-width: 100%; overflow-x: hidden; }
+  html, body { max-width: 100%; overflow-x: clip; }
   body { background: var(--bg); color: var(--text); font-family: 'Inter', sans-serif; padding-bottom: 80px; }
   .header { padding: 12px 16px; background: color-mix(in srgb, var(--bg2) 88%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; text-align: center; font-family: 'Outfit', sans-serif; font-weight: 800; font-size: 18px; }
   .cart-bar { position: fixed; bottom: 0; left: 0; width: 100%; background: color-mix(in srgb, var(--bg2) 92%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-top: 1px solid var(--border); padding: 14px 16px; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: 10px; z-index: 100; box-shadow: 0 -4px 20px rgba(0,0,0,0.18); }
@@ -133,6 +135,7 @@
       <h3 style="margin-top:0">📍 Lokatsiyani belgilang</h3>
       <p style="font-size:12px; color:var(--text2); margin-bottom:10px">Xaritani surib, manzilingizni markazga keltiring</p>
       <button class="btn btn-outline btn-sm" style="margin-bottom:10px; width:100%;" onclick="detectClientLocation()">🎯 Mening joylashuvim / Моё местоположение</button>
+      <div id="clientMapStatus" style="display:none;font-size:12px;margin-bottom:8px;"></div>
       <div style="position:relative; flex:1; border-radius:12px; overflow:hidden; border:1px solid var(--border)">
         <div id="clientYandexMap" style="width:100%; height:100%;"></div>
         <div style="position:absolute; top:50%; left:50%; transform:translate(-50%, -100%); pointer-events:none; z-index:1000; font-size:32px;">📍</div>
@@ -145,7 +148,7 @@
   </div>
 </div>
 
-<script src="client.js?v=24"></script>
+<script src="client.js?v=25"></script>
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
