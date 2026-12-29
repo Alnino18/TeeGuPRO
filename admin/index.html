@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#1a1a2e">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -12,7 +12,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="../style.css?v=26">
+<link rel="stylesheet" href="../style.css?v=28">
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
@@ -126,11 +126,12 @@
 <body>
 
 <!-- MODAL: LOGIN OVERLAY -->
-<div id="loginOverlay" style="position:fixed; top:0; left:0; width:100%; height:100%; background:var(--bg); z-index:9999; display:flex; align-items:center; justify-content:center; flex-direction:column; transition: opacity 0.3s ease;">
-  <div class="card" style="padding: 28px; text-align: center; max-width: 92%; width: 360px;">
-    <h2 style="margin-top:0; color:var(--accent);">🔒 TeeGu Admin</h2>
-    <p style="color:var(--text2); font-size:13px; margin-bottom:16px;">Firebase Email va Parol bilan kiring</p>
-    <input type="email" id="authEmailInput" class="form-input" placeholder="Email (masalan: admin@teegu.uz)" style="margin-bottom:10px;" onkeydown="if(event.key==='Enter') document.getElementById('authPasswordInput').focus()">
+<div id="loginOverlay" style="position:fixed; top:0; left:0; width:100%; height:100%; background:radial-gradient(circle at top, rgba(109,93,252,0.18), transparent 48%), var(--bg); z-index:9999; display:flex; align-items:center; justify-content:center; flex-direction:column; padding:16px; transition: opacity 0.3s ease;">
+  <div class="card" style="padding: 28px 24px; text-align: center; max-width: min(92vw, 380px); width: 100%; border-radius: 22px; box-shadow: 0 20px 50px rgba(0,0,0,0.35);">
+    <div style="width:56px;height:56px;margin:0 auto 12px;border-radius:16px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:flex;align-items:center;justify-content:center;font-size:28px;box-shadow:0 8px 24px rgba(109,93,252,0.3);">🥗</div>
+    <h2 style="margin:0 0 4px; color:var(--text); font-family:'Outfit',sans-serif; font-size:22px; font-weight:800;">TeeGu.PRO Admin</h2>
+    <p style="color:var(--text2); font-size:13px; margin-bottom:18px;">Firebase Email va Parol bilan kiring</p>
+    <input type="email" id="authEmailInput" class="form-input" placeholder="Email: admin@teegu.uz" style="margin-bottom:10px;" onkeydown="if(event.key==='Enter') document.getElementById('authPasswordInput').focus()">
     <input type="password" id="authPasswordInput" class="form-input" placeholder="Parol" style="margin-bottom:14px;" onkeydown="if(event.key==='Enter') loginWithFirebaseAuth()">
     <button class="btn btn-primary" id="btnFirebaseLogin" onclick="loginWithFirebaseAuth()" style="width:100%">Kirish</button>
     <div id="loginError" style="color:var(--danger); font-size:12px; margin-top:10px; display:none;">❌ Email yoki parol noto'g'ri!</div>
@@ -195,11 +196,11 @@
   </div>
   <!-- ORDER DATE PICKER -->
   <div class="card" style="margin-bottom:12px;padding:12px 14px;">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
       <div style="font-weight:700;font-size:13px;display:flex;align-items:center;gap:6px;">
         📅 <span class="t" data-ru="Дата заказа" data-uz="Buyurtma sanasi">Дата заказа</span>
       </div>
-      <div style="display:flex;gap:4px;">
+      <div style="display:flex;gap:4px;flex-wrap:wrap;">
         <button type="button" class="pill" id="orderDatePill-yesterday" onclick="setOrderDateQuick('yesterday')" style="padding:4px 8px;font-size:11px;">
           <span class="t" data-ru="Вчера" data-uz="Kecha">Kecha</span>
         </button>
@@ -278,11 +279,11 @@
 <div class="page" id="page-orders">
   <div id="customBtns-orders" class="ai-custom-buttons-wrap"></div>
   <div class="search-wrap"><span class="search-icon">🔍</span><input class="form-input" type="text" id="ordersSearch" oninput="filterOrders(this.value)" placeholder="Поиск..."></div>
-  <div style="display:flex;gap:8px;margin-bottom:12px;overflow-x:auto;scrollbar-width:none">
+  <div style="display:flex;gap:8px;margin-bottom:12px;overflow-x:auto;scrollbar-width:none;align-items:center;">
     <div class="pill" onclick="filterByDate('all',this)" id="pill-all">Все</div>
     <div class="pill selected" onclick="filterByDate('today',this)" id="pill-today">Сегодня</div>
     <div class="pill" onclick="filterByDate('week',this)" id="pill-week">Неделя</div>
-    <input type="date" class="form-input" style="padding:4px 8px; font-size:13px; height:28px; width:auto; border-radius:12px; border:1px solid var(--border); background:var(--card); color:var(--text);" id="customOrderDate" onchange="filterByDate(this.value, this)">
+    <input type="date" class="form-input" style="padding:4px 8px; font-size:13px; height:30px; width:auto; flex-shrink:0; border-radius:12px; border:1px solid var(--border); background:var(--card); color:var(--text);" id="customOrderDate" onchange="filterByDate(this.value, this)">
   </div>
   <div id="ordersWindowBar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -301,13 +302,12 @@
 <div class="page" id="page-debts">
   <div class="card" style="background:rgba(247,168,74,.08);border-color:var(--orange)">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-      <div>
+      <div style="min-width:0;">
         <div class="card-title">💰 <span class="t" data-ru="Общий долг" data-uz="Umumiy qarz">Общий долг</span></div>
-        <div class="stat-val" id="totalDebtAmount" style="font-size:26px;color:var(--orange);margin-top:4px">0</div>
+        <div class="stat-val" id="totalDebtAmount" style="font-size:26px;color:var(--orange);margin-top:4px;text-align:left;">0</div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%;">
         <button class="btn btn-primary btn-sm" id="btnBulkDebtReminder" onclick="sendOverdueDebtReminders()">📩 Muddati o'tganlarga eslatma</button>
-        <div style="font-size:38px">💸</div>
       </div>
     </div>
     <div id="debtsWindowInfo" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid rgba(247,168,74,.25);font-size:12px;color:var(--text2);flex-wrap:wrap;">
@@ -366,17 +366,17 @@
 <div class="page" id="page-warehouse">
   <div id="customBtns-warehouse" class="ai-custom-buttons-wrap"></div>
   <div class="card" style="background:linear-gradient(135deg, rgba(0,229,255,0.10), rgba(123,97,255,0.08));border-color:rgba(0,229,255,0.35);">
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px;">
-      <div>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+      <div style="min-width:0;flex:1 1 180px;">
         <div class="card-title" style="font-size:17px;">🏭 <span class="t" data-ru="Склад салатов" data-uz="Salatlar skladi">Salatlar skladi</span></div>
         <div class="card-sub t" data-ru="Остаток в реальном времени (авто-списание при заказах)" data-uz="Real vaqtdagi qoldiqlar (buyurtmalarda avtomatik ayriladi)">Real vaqtdagi qoldiqlar (buyurtmalarda avtomatik ayriladi)</div>
       </div>
-      <div style="text-align:right;">
+      <div style="text-align:right;flex-shrink:0;">
         <div style="font-size:10px;color:var(--text3);text-transform:uppercase;font-weight:700;" class="t" data-ru="Всего на складе" data-uz="Jami qoldiq">Jami qoldiq</div>
         <div id="whTotalKg" style="font-size:22px;font-weight:900;color:var(--accent2);">0 kg</div>
       </div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px;">
+    <div class="wh-summary-grid">
       <div style="background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:8px;text-align:center;">
         <div style="font-size:16px;font-weight:900;color:var(--green);" id="whOkCount">0</div>
         <div style="font-size:10px;color:var(--text3);" class="t" data-ru="В норме" data-uz="Yetarli">Yetarli</div>
@@ -417,8 +417,8 @@
 <div class="page" id="page-clients">
   <!-- CHURN RISK RADAR -->
   <div class="card" id="churnRadarCard" style="background: linear-gradient(135deg, rgba(247,90,90,0.08), rgba(255,152,0,0.05)); border: 1px solid rgba(247,90,90,0.3); margin-bottom: 14px; padding: 14px;">
-    <div style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;" onclick="toggleChurnRadar()">
-      <div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;cursor:pointer;" onclick="toggleChurnRadar()">
+      <div style="min-width:0;flex:1 1 180px;">
         <div style="font-weight:900;font-size:15px;display:flex;align-items:center;gap:6px;">
           🚨 <span class="t" data-ru="Радар риска потери клиентов" data-uz="Xavf ostidagi mijozlar radari">Xavf ostidagi mijozlar radari</span>
         </div>
@@ -441,9 +441,9 @@
     </div>
   </div>
   <div class="search-wrap"><span class="search-icon">🔍</span><input class="form-input" type="text" oninput="filterClients(this.value)" placeholder="Поиск..."></div>
-  <div style="display:flex;gap:8px;margin-bottom:14px;">
-    <button class="btn btn-primary" id="btnAddClient" style="flex:1;" onclick="openNewClientModal()">➕ <span class="t" data-ru="Добавить клиента" data-uz="Mijoz qo'shish">Mijoz qo'shish</span></button>
-    <button class="btn btn-outline" id="btnBroadcast" style="flex:1;border-color:var(--accent);color:var(--accent);" onclick="openBroadcastModal()">📢 <span class="t" data-ru="Рассылка / Прайс" data-uz="E'lon / Narxnoma">E'lon / Narxnoma</span></button>
+  <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
+    <button class="btn btn-primary" id="btnAddClient" style="flex:1 1 140px;" onclick="openNewClientModal()">➕ <span class="t" data-ru="Добавить клиента" data-uz="Mijoz qo'shish">Mijoz qo'shish</span></button>
+    <button class="btn btn-outline" id="btnBroadcast" style="flex:1 1 140px;border-color:var(--accent);color:var(--accent);" onclick="openBroadcastModal()">📢 <span class="t" data-ru="Рассылка / Прайс" data-uz="E'lon / Narxnoma">E'lon / Narxnoma</span></button>
   </div>
   <div id="clientsList"></div>
 </div>
@@ -452,11 +452,11 @@
 <div class="page" id="page-stats">
   <div class="card" style="margin-bottom:14px; padding:12px;">
     <div style="font-size:12px; color:var(--text2); margin-bottom:8px;">📅 <span class="t" data-ru="Произвольный период отчёта" data-uz="Ixtiyoriy hisobot davri">Произвольный период отчёта</span></div>
-    <div style="display:flex; gap:8px; align-items:center;">
-      <input type="date" id="statsStartDate" class="form-input" style="padding:6px; font-size:13px;" onchange="renderStats()">
-      <span style="color:var(--text3)">-</span>
-      <input type="date" id="statsEndDate" class="form-input" style="padding:6px; font-size:13px;" onchange="renderStats()">
-      <button class="btn btn-outline btn-sm" onclick="document.getElementById('statsStartDate').value=''; document.getElementById('statsEndDate').value=''; renderStats();" style="padding:6px 10px;">🔄</button>
+    <div class="stats-date-row">
+      <input type="date" id="statsStartDate" class="form-input" style="padding:8px 10px; font-size:13px;" onchange="renderStats()">
+      <span class="stats-date-sep">—</span>
+      <input type="date" id="statsEndDate" class="form-input" style="padding:8px 10px; font-size:13px;" onchange="renderStats()">
+      <button class="btn btn-outline btn-sm stats-date-reset" onclick="document.getElementById('statsStartDate').value=''; document.getElementById('statsEndDate').value=''; renderStats();">🔄</button>
     </div>
   </div>
   <div class="stats-grid" id="statsGrid"></div>
@@ -520,18 +520,18 @@
 
 <!-- PAGE: AI AGENT -->
 <div class="page" id="page-ai">
-  <div class="card" style="background: linear-gradient(135deg, rgba(123,97,255,0.12), rgba(0,229,255,0.06)); border-color: rgba(123,97,255,0.4); margin-bottom: 12px; padding: 14px 16px;">
-    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-      <div>
+  <div class="card" style="background: linear-gradient(135deg, rgba(109,93,252,0.12), rgba(34,211,238,0.05)); border-color: rgba(109,93,252,0.35); margin-bottom: 10px; padding: 14px 15px;">
+    <div class="ai-header-flex">
+      <div style="min-width:0;flex:1 1 180px;">
         <div style="font-size:17px; font-weight:800; display:flex; align-items:center; gap:6px;">
           <span>✨</span>
           <span style="background:linear-gradient(135deg, var(--accent2), var(--accent)); -webkit-background-clip:text; -webkit-text-fill-color:transparent;">TeeGu AI Agent</span>
         </div>
         <div style="font-size:12px; color:var(--text2); margin-top:3px;">
-          <span class="t" data-ru="Бизнес-ассистент + управление интерфейсом и кнопками" data-uz="Biznes maslahatchi + interfeys va tugmalarni boshqarish">Biznes maslahatchi + interfeys va tugmalarni boshqarish</span>
+          <span class="t" data-ru="Бизнес-ассистент и действия в 1 клик" data-uz="Biznes yordamchi va 1 bosishli amallar">Biznes yordamchi va 1 bosishli amallar</span>
         </div>
       </div>
-      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
+      <div class="ai-header-controls">
         <button id="aiTtsToggleBtn" class="ai-tts-pill" onclick="toggleAiTts()" title="AI javoblarini ovozda o'qish">🔇 Ovoz: OFF</button>
         <button id="aiVoiceLangBtn" class="ai-tts-pill active" onclick="cycleAiVoiceLang()" title="Ovoz tili (O'zbekcha / Ruscha / Avto)">🇺🇿 UZ Ovoz</button>
         <button id="btnAiRules" class="ai-rules-pill" onclick="openAiRulesModal()" title="Avtomatik biznes qoidalari">🧠 Qoidalar (0)</button>
@@ -561,65 +561,55 @@
     </div>
   </div>
 
-  <!-- QUICK CHIPS -->
-  <div style="margin-bottom:6px;">
-    <div style="font-size:11px; font-weight:700; color:var(--text3); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:4px;">
-      ⚡ <span class="t" data-ru="Быстрый анализ и склад" data-uz="Tezkor savollar va sklad">Tezkor savollar va sklad</span>
-    </div>
-    <div style="display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; scrollbar-width:none;">
-      <button class="ai-chip" onclick="askAiQuick('today')">📊 <span class="t" data-ru="Сводка за сегодня" data-uz="Bugungi savdo">Bugungi savdo</span></button>
-      <button class="ai-chip" onclick="askAiQuick('warehouse')">🏭 <span class="t" data-ru="Остатки склада" data-uz="Sklad qoldig'i">Sklad qoldig'i</span></button>
-      <button class="ai-chip" onclick="askAiQuick('debts')">💸 <span class="t" data-ru="Должники" data-uz="Qarzdorlar">Qarzdorlar</span></button>
-      <button class="ai-chip" onclick="askAiQuick('forecast')">🔮 <span class="t" data-ru="Прогноз на завтра" data-uz="Ertangi prognoz">Ertangi prognoz</span></button>
-      <button class="ai-chip" onclick="askAiQuick('top-products')">🍜 <span class="t" data-ru="Топ салаты" data-uz="Eng ko'p sotilgan">Eng ko'p sotilgan</span></button>
-      <button class="ai-chip" onclick="askAiQuick('inactive-clients')">👥 <span class="t" data-ru="Уснувшие клиенты" data-uz="Nofaol mijozlar">Nofaol mijozlar</span></button>
-      <button class="ai-chip" onclick="askAiQuick('delivery')">🚚 <span class="t" data-ru="Статус доставки" data-uz="Yetkazish holati">Yetkazish holati</span></button>
-    </div>
+  <!-- PRIMARY QUICK ACTIONS (SIMPLIFIED 1 ROW) -->
+  <div class="ai-chip-row" style="margin-bottom:8px;">
+    <button class="ai-chip" onclick="askAiQuick('today')">📊 <span class="t" data-ru="Сводка дня" data-uz="Bugungi savdo">Bugungi savdo</span></button>
+    <button class="ai-chip" onclick="askAiQuick('debt-action-plan')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">💸 <span class="t" data-ru="Сбор долгов" data-uz="Qarz undirish">Qarz undirish</span></button>
+    <button class="ai-chip" onclick="askAiQuick('warehouse')">🏭 <span class="t" data-ru="Склад" data-uz="Sklad qoldig'i">Sklad qoldig'i</span></button>
+    <button class="ai-chip" onclick="askAiQuick('production-plan')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🍽️ <span class="t" data-ru="План готовки" data-uz="Tayyorlov rejasi">Tayyorlov rejasi</span></button>
+    <button class="ai-chip" onclick="askAiQuick('cash-audit')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">💰 <span class="t" data-ru="Аудит кассы" data-uz="Kassa auditi">Kassa auditi</span></button>
+    <button class="ai-chip" onclick="askAiQuick('courier-brief')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🛵 <span class="t" data-ru="Курьеры" data-uz="Kuryerlar">Kuryerlar</span></button>
   </div>
 
-  <!-- SMART SIMULATOR, RULES & GEO CHIPS -->
-  <div style="margin-bottom:6px;">
-    <div style="font-size:11px; font-weight:700; color:#56d4a0; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:4px;">
-      🚀 <span class="t" data-ru="Симулятор, Бизнес-Правила и Гео-Поиск" data-uz="Simulyator, Qoidalar va Hudud Tahlili">Simulyator, Qoidalar va Hudud Tahlili</span>
+  <!-- COLLAPSIBLE MORE COMMANDS & DESIGN DRAWER -->
+  <details class="ai-more-drawer">
+    <summary>⚡ <span class="t" data-ru="Все быстрые команды и дизайн" data-uz="Barcha tezkor buyruqlar va dizayn">Barcha tezkor buyruqlar va dizayn</span></summary>
+    <div class="ai-more-body">
+      <div>
+        <div class="ai-group-label">📈 <span class="t" data-ru="Аналитика" data-uz="Tahlil">Tahlil</span></div>
+        <div class="ai-chip-row">
+          <button class="ai-chip" onclick="askAiQuick('debts')">💸 <span class="t" data-ru="Должники" data-uz="Qarzdorlar">Qarzdorlar</span></button>
+          <button class="ai-chip" onclick="askAiQuick('forecast')">🔮 <span class="t" data-ru="Прогноз на завтра" data-uz="Ertangi prognoz">Ertangi prognoz</span></button>
+          <button class="ai-chip" onclick="askAiQuick('top-products')">🍜 <span class="t" data-ru="Топ салаты" data-uz="Eng ko'p sotilgan">Eng ko'p sotilgan</span></button>
+          <button class="ai-chip" onclick="askAiQuick('inactive-clients')">👥 <span class="t" data-ru="Уснувшие клиенты" data-uz="Nofaol mijozlar">Nofaol mijozlar</span></button>
+          <button class="ai-chip" onclick="askAiQuick('delivery')">🚚 <span class="t" data-ru="Статус доставки" data-uz="Yetkazish holati">Yetkazish holati</span></button>
+        </div>
+      </div>
+      <div>
+        <div class="ai-group-label">🚀 <span class="t" data-ru="Симулятор, правила и гео" data-uz="Simulyator, qoidalar va hudud">Simulyator, qoidalar va hudud</span></div>
+        <div class="ai-chip-row">
+          <button class="ai-chip" onclick="openAiSimulatorModal()" style="border-color:rgba(34,211,238,0.45);color:var(--accent2);">🧮 <span class="t" data-ru="Калькулятор «Что если»" data-uz="Narx Simulyatori">Narx Simulyatori</span></button>
+          <button class="ai-chip" onclick="askAiQuick('simulator')">📊 <span class="t" data-ru="AI «Что если» сценарий" data-uz="AI Nima bo'lardi agar">AI Nima bo'lardi agar</span></button>
+          <button class="ai-chip" onclick="askAiQuick('rule-demo')">🧠 <span class="t" data-ru="Создать бизнес-правило" data-uz="Qoida yaratish (demo)">Qoida yaratish (demo)</span></button>
+          <button class="ai-chip" onclick="askAiQuick('territory')">🗺️ <span class="t" data-ru="Где искать новых клиентов?" data-uz="Qayerga mijoz izlash?">Qayerga mijoz izlash?</span></button>
+          <button class="ai-chip" onclick="askAiQuick('agent-capabilities')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🧩 <span class="t" data-ru="Что ты умеешь?" data-uz="Nima qila olasan?">Nima qila olasan?</span></button>
+        </div>
+      </div>
+      <div>
+        <div class="ai-group-label">🎨 <span class="t" data-ru="Дизайн и кнопки" data-uz="Dizayn va tugmalar">Dizayn va tugmalar</span></div>
+        <div class="ai-chip-row">
+          <button class="ai-chip" onclick="askAiQuick('ui-big-btns')">🔘 <span class="t" data-ru="Увеличить кнопки" data-uz="Tugmalarni kattalashtir">Tugmalarni kattalashtir</span></button>
+          <button class="ai-chip" onclick="askAiQuick('ui-emerald')">💎 <span class="t" data-ru="Изумрудная тема" data-uz="Yashil-zumrad mavzu">Yashil-zumrad mavzu</span></button>
+          <button class="ai-chip" onclick="askAiQuick('ui-warehouse-first')">🏭 <span class="t" data-ru="Склад на видное место" data-uz="Skladni boshiga chiqar">Skladni boshiga chiqar</span></button>
+          <button class="ai-chip" onclick="askAiQuick('ui-custom-btn')">➕ <span class="t" data-ru="Кнопка Склада на главный" data-uz="Tez Sklad tugmasi qo'sh">Tez Sklad tugmasi qo'sh</span></button>
+          <button class="ai-chip" onclick="askAiQuick('ui-reset')" style="border-color:rgba(239,68,68,0.4);color:var(--danger);">↩️ <span class="t" data-ru="Сбросить дизайн" data-uz="Asl holiga qaytar">Asl holiga qaytar</span></button>
+        </div>
+      </div>
     </div>
-    <div style="display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; scrollbar-width:none;">
-      <button class="ai-chip" onclick="openAiSimulatorModal()" style="border-color:rgba(0,229,255,0.45);color:var(--accent2);">🧮 <span class="t" data-ru="Калькулятор «Что если»" data-uz="Narx Simulyatori">Narx Simulyatori</span></button>
-      <button class="ai-chip" onclick="askAiQuick('simulator')">📊 <span class="t" data-ru="AI «Что если» сценарий" data-uz="AI Nima bo'lardi agar">AI Nima bo'lardi agar</span></button>
-      <button class="ai-chip" onclick="askAiQuick('rule-demo')">🧠 <span class="t" data-ru="Создать бизнес-правило" data-uz="Qoida yaratish (demo)">Qoida yaratish (demo)</span></button>
-      <button class="ai-chip" onclick="askAiQuick('territory')">🗺️ <span class="t" data-ru="Где искать новых клиентов?" data-uz="Qayerga mijoz izlash?">Qayerga mijoz izlash?</span></button>
-    </div>
-  </div>
-
-  <!-- OPERATIONAL AI AGENT TASKS -->
-  <div style="margin-bottom:6px;">
-    <div style="font-size:11px; font-weight:700; color:#f5b841; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:4px;">
-      🤖 <span class="t" data-ru="Задачи и действия AI-агента" data-uz="AI Agent vazifalari va amallari">AI Agent vazifalari va amallari</span>
-    </div>
-    <div style="display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; scrollbar-width:none;">
-      <button class="ai-chip" onclick="askAiQuick('production-plan')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🍽️ <span class="t" data-ru="План производства" data-uz="Tayyorlov rejasi">Tayyorlov rejasi</span></button>
-      <button class="ai-chip" onclick="askAiQuick('debt-action-plan')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">💸 <span class="t" data-ru="План сбора долгов" data-uz="Qarz undirish rejasi">Qarz undirish rejasi</span></button>
-      <button class="ai-chip" onclick="askAiQuick('cash-audit')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">💰 <span class="t" data-ru="Аудит кассы" data-uz="Kassa auditi">Kassa auditi</span></button>
-      <button class="ai-chip" onclick="askAiQuick('courier-brief')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🛵 <span class="t" data-ru="Курьеры и маршрут" data-uz="Kuryerlar va marshrut">Kuryerlar va marshrut</span></button>
-      <button class="ai-chip" onclick="askAiQuick('agent-capabilities')" style="border-color:rgba(245,184,65,0.4);color:#f5b841;">🧩 <span class="t" data-ru="Что ты умеешь?" data-uz="Nima qila olasan?">Nima qila olasan?</span></button>
-    </div>
-  </div>
-
-  <!-- QUICK UI & BUTTON CONTROL CHIPS -->
-  <div style="margin-bottom:8px;">
-    <div style="font-size:11px; font-weight:700; color:var(--accent2); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:4px;">
-      🎨 <span class="t" data-ru="Управление кнопками и дизайном" data-uz="Tugmalar va dizaynni boshqarish">Tugmalar va dizaynni boshqarish</span>
-    </div>
-    <div style="display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; scrollbar-width:none;">
-      <button class="ai-chip" onclick="askAiQuick('ui-big-btns')">🔘 <span class="t" data-ru="Увеличить кнопки" data-uz="Tugmalarni kattalashtir">Tugmalarni kattalashtir</span></button>
-      <button class="ai-chip" onclick="askAiQuick('ui-emerald')">💎 <span class="t" data-ru="Изумрудная тема" data-uz="Yashil-zumrad mavzu">Yashil-zumrad mavzu</span></button>
-      <button class="ai-chip" onclick="askAiQuick('ui-warehouse-first')">🏭 <span class="t" data-ru="Склад на видное место" data-uz="Skladni boshiga chiqar">Skladni boshiga chiqar</span></button>
-      <button class="ai-chip" onclick="askAiQuick('ui-custom-btn')">➕ <span class="t" data-ru="Кнопка Склада на главный" data-uz="Tez Sklad tugmasi qo'sh">Tez Sklad tugmasi qo'sh</span></button>
-      <button class="ai-chip" onclick="askAiQuick('ui-reset')" style="border-color:rgba(255,75,75,0.4);color:var(--danger);">↩️ <span class="t" data-ru="Сбросить дизайн" data-uz="Asl holiga qaytar">Asl holiga qaytar</span></button>
-    </div>
-  </div>
+  </details>
 
   <!-- CHAT MESSAGES CONTAINER -->
-  <div class="card" style="height:clamp(260px, 46vh, 480px); min-height:250px; max-height:68vh; display:flex; flex-direction:column; padding:0; overflow:hidden; border-color:var(--border);">
+  <div class="card ai-chat-card" style="height:clamp(260px, 46vh, 480px); min-height:250px; max-height:68vh; display:flex; flex-direction:column; padding:0; overflow:hidden; border-color:var(--border);">
     <div id="aiChatBox" style="flex:1; min-height:0; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:12px;">
       <!-- Welcome message generated by JS -->
     </div>
@@ -692,8 +682,8 @@
     <div class="card-title" style="margin-bottom:4px">👥 Foydalanuvchilar va Rollar</div>
     <div class="card-sub" style="margin-bottom:10px">Firebase Auth email orqali Admin / Operator huquqlarini boshqarish (bo'sh bo'lsa barcha kirganlar Admin)</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-      <input class="form-input" type="email" id="newRoleEmail" placeholder="operator@teegu.uz" style="flex:2;min-width:160px;">
-      <select class="form-input" id="newRoleSelect" style="flex:1;min-width:110px;">
+      <input class="form-input" type="email" id="newRoleEmail" placeholder="operator@teegu.uz" style="flex:2 1 160px;min-width:0;">
+      <select class="form-input" id="newRoleSelect" style="flex:1 1 110px;min-width:0;">
         <option value="operator">Operator</option>
         <option value="admin">Admin</option>
       </select>
@@ -743,7 +733,7 @@
         <div class="card-title">⚙️ <span class="t" data-ru="Управление продуктами" data-uz="Mahsulotlarni boshqarish">Управление продуктами</span></div>
         <div class="card-sub t" data-ru="Цены, себестоимость, добавить/удалить" data-uz="Narxlar, tannarx, qo'shish/o'chirish">Цены, себестоимость, добавить/удалить</div>
       </div>
-      <div style="display:flex;gap:6px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn btn-outline btn-sm" id="btnBroadcastPrice" style="border-color:var(--accent);color:var(--accent);" onclick="openBroadcastModal('pricelist')">📢 <span class="t" data-ru="Прайс в TG" data-uz="Narxnoma (TG)">Narxnoma (TG)</span></button>
         <button class="btn btn-primary btn-sm" id="btnAddProduct" onclick="openAddProductModal()">+ <span class="t" data-ru="Добавить" data-uz="Qo'shish">Добавить</span></button>
       </div>
@@ -1024,9 +1014,10 @@
 
 <!-- MODAL: ADMIN MAP PICKER -->
 <div id="adminMapOverlay" class="modal-overlay" style="z-index: 2000;">
-  <div class="modal" style="height: 80vh; display: flex; flex-direction: column;">
+  <div class="modal" style="height: min(82dvh, 720px); max-width: 680px; display: flex; flex-direction: column;">
     <div class="modal-content" style="flex: 1; display: flex; flex-direction: column; padding: 15px;">
       <h3 style="margin-top:0">📍 <span class="t" data-ru="Укажите на карте" data-uz="Xaritada belgilang">Укажите на карте</span></h3>
+      <button class="btn btn-outline btn-sm" style="margin-bottom:10px; width:100%;" onclick="detectAdminPickerLocation()">🎯 <span class="t" data-ru="Моё местоположение" data-uz="Mening joylashuvim">Моё местоположение</span></button>
       <div style="position:relative; flex:1; border-radius:12px; overflow:hidden; border:1px solid var(--border)">
         <div id="adminPickerMap" style="width:100%; height:100%;"></div>
         <div style="position:absolute; top:50%; left:50%; transform:translate(-50%, -100%); pointer-events:none; z-index:1000; font-size:32px;">📍</div>
@@ -1280,7 +1271,7 @@
   </div>
 </div>
 
-<script src="app.js?v=23"></script>
+<script src="app.js?v=25"></script>
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

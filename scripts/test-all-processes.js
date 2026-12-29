@@ -2749,11 +2749,229 @@ async function runAiAgentActionsTests() {
   }
 }
 
+// =========================================================================
+// 20. MULTI-DEVICE RESOLUTIONS, SAFE-AREA & DEVICE PERMISSIONS
+// =========================================================================
+async function runMultiDeviceAndPermissionsTests() {
+  console.log('\n--- 20. Testing Multi-Device Viewports, Manifests, Responsive CSS & Permissions ---');
+  try {
+    // 20A. All 5 HTML entrypoints allow pinch-zoom (no user-scalable=no) and enable viewport-fit=cover
+    const htmlFiles = ['index.html', 'admin/index.html', 'agent/index.html', 'courier/index.html', 'client.html'];
+    const badHtml = [];
+    for (const f of htmlFiles) {
+      const src = fs.readFileSync(f, 'utf8');
+      if (!src.includes('viewport-fit=cover') || /user-scalable\s*=\s*no/i.test(src)) {
+        badHtml.push(f);
+      }
+    }
+    assert(badHtml.length === 0, 'All 5 HTML entrypoints have viewport-fit=cover and do not block pinch-zoom', badHtml.join(', '));
+
+    // 20B. All 3 PWA manifests allow any orientation (phone portrait, landscape, tablet, desktop)
+    const manifests = ['admin/manifest.json', 'agent/manifest.json', 'courier/manifest.json'];
+    const badManifests = [];
+    for (const m of manifests) {
+      const obj = JSON.parse(fs.readFileSync(m, 'utf8'));
+      if (obj.orientation !== 'any') badManifests.push(`${m}:${obj.orientation}`);
+    }
+    assert(badManifests.length === 0, 'All 3 PWA manifest.json files use orientation: "any"', badManifests.join(', '));
+
+    // 20C. style.css covers ultra-small, tablet, desktop, landscape, safe-area & touch font-size
+    const css = fs.readFileSync('style.css', 'utf8');
+    assert(
+      css.includes('position:sticky;top:61px') &&
+      css.includes('env(safe-area-inset-top') &&
+      css.includes('env(safe-area-inset-bottom') &&
+      css.includes('@media (max-width: 370px)') &&
+      css.includes('@media (min-width: 640px)') &&
+      css.includes('@media (min-width: 1024px)') &&
+      css.includes('orientation: landscape') &&
+      css.includes('font-size: 16px'),
+      'style.css includes safe-area, ultra-small, tablet, desktop, landscape & touch font-size rules'
+    );
+
+    // 20D. Admin detectMyLocation 2-stage GPS retry on TIMEOUT (code 3) + PERMISSION_DENIED toast (code 1)
+    const prevGeo = adminEnv.navigator.geolocation;
+    const prevToast = adminEnv.showToast;
+    try {
+      const geoCalls = [];
+      const toasts = [];
+      adminEnv.showToast = (m, t) => toasts.push({ m: String(m), t });
+      adminEnv.navigator.geolocation = {
+        getCurrentPosition(ok, err, opts) {
+          geoCalls.push(opts || {});
+          if (geoCalls.length === 1) err({ code: 3, message: 'Timeout' });
+          else ok({ coords: { latitude: 41.311081, longitude: 69.240562 } });
+        }
+      };
+      runAdmin(`detectMyLocation()`);
+      assert(
+        geoCalls.length === 2 &&
+        geoCalls[0].enableHighAccuracy === true &&
+        geoCalls[1].enableHighAccuracy === false &&
+        adminEnv.dom['coordLat'].value === '41.311081' &&
+        adminEnv.dom['coordLng'].value === '69.240562',
+        'Admin detectMyLocation retries with enableHighAccuracy:false on GPS timeout and fills coordinates'
+      );
+
+      toasts.length = 0;
+      adminEnv.navigator.geolocation = {
+        getCurrentPosition(ok, err) {
+          err({ code: 1, message: 'Permission denied' });
+        }
+      };
+      runAdmin(`detectMyLocation()`);
+      assert(
+        toasts.some(x => x.t === 'error' && /ruxsat|разреш|GPS/i.test(x.m)),
+        'Admin detectMyLocation shows explicit GPS permission guidance toast on code 1'
+      );
+    } finally {
+      adminEnv.navigator.geolocation = prevGeo;
+      adminEnv.showToast = prevToast;
+    }
+
+    // 20E. Admin toggleVoiceInput surfaces explicit mic permission error instead of failing silently
+    const prevRec = adminEnv.SpeechRecognition;
+    const prevToastRec = adminEnv.showToast;
+    try {
+      const micToasts = [];
+      adminEnv.showToast = (m, t) => micToasts.push({ m: String(m), t });
+      adminEnv.SpeechRecognition = function() {
+        this.start = () => {
+          if (typeof this.onerror === 'function') this.onerror({ error: 'not-allowed' });
+        };
+        this.stop = () => {};
+      };
+      runAdmin(`isAiRecording = false; toggleVoiceInput();`);
+      assert(
+        micToasts.some(x => x.t === 'error' && /mikrofon|микрофон/i.test(x.m)),
+        'Admin toggleVoiceInput surfaces explicit microphone permission error on not-allowed'
+      );
+    } finally {
+      adminEnv.SpeechRecognition = prevRec;
+      adminEnv.showToast = prevToastRec;
+    }
+
+    // 20F. Agent getMyLocation 2-stage GPS retry + PERMISSION_DENIED toast
+    const agTestEnv = makeMockBrowser();
+    const agTestCtx = vm.createContext(agTestEnv);
+    vm.runInContext(fs.readFileSync('agent/agent.js', 'utf8'), agTestCtx);
+    const agGeoCalls = [];
+    const agToasts = [];
+    agTestEnv.showToast = (m, t) => agToasts.push({ m: String(m), t });
+    agTestEnv.navigator.geolocation = {
+      getCurrentPosition(ok, err, opts) {
+        agGeoCalls.push(opts || {});
+        if (agGeoCalls.length === 1) err({ code: 3, message: 'Timeout' });
+        else ok({ coords: { latitude: 41.3201, longitude: 69.2802 } });
+      }
+    };
+    vm.runInContext(`getMyLocation()`, agTestCtx);
+    const agCoords = vm.runInContext(`({ lat: pendingAgentLat, lng: pendingAgentLng })`, agTestCtx);
+    assert(
+      agGeoCalls.length === 2 &&
+      agGeoCalls[0].enableHighAccuracy === true &&
+      agGeoCalls[1].enableHighAccuracy === false &&
+      Math.abs(agCoords.lat - 41.3201) < 0.0001 &&
+      Math.abs(agCoords.lng - 69.2802) < 0.0001,
+      'Agent getMyLocation retries with enableHighAccuracy:false on timeout and saves coordinates'
+    );
+    agToasts.length = 0;
+    agTestEnv.navigator.geolocation = {
+      getCurrentPosition(ok, err) {
+        err({ code: 1, message: 'Denied' });
+      }
+    };
+    vm.runInContext(`getMyLocation()`, agTestCtx);
+    assert(
+      agToasts.some(x => x.t === 'error' && /ruxsat|GPS/i.test(x.m)),
+      'Agent getMyLocation shows explicit GPS permission guidance toast on code 1'
+    );
+
+    // 20G. Client detectClientLocation exists and updates coordinates on GPS success
+    const clTestEnv = makeMockBrowser();
+    const clTestCtx = vm.createContext(clTestEnv);
+    vm.runInContext(fs.readFileSync('client.js', 'utf8'), clTestCtx);
+    clTestEnv.navigator.geolocation = {
+      getCurrentPosition(ok) {
+        ok({ coords: { latitude: 41.3055, longitude: 69.2555 } });
+      }
+    };
+    vm.runInContext(`window.detectClientLocation()`, clTestCtx);
+    const clCoords = vm.runInContext(`({ lat: clientLat, lng: clientLng })`, clTestCtx);
+    assert(
+      Math.abs(clCoords.lat - 41.3055) < 0.0001 &&
+      Math.abs(clCoords.lng - 69.2555) < 0.0001,
+      'Client detectClientLocation captures GPS coordinates cleanly'
+    );
+  } catch (e) {
+    assert(false, 'Multi-device resolutions & permissions suite 20 failed', e.stack);
+  }
+}
+
+// =========================================================================
+// 21. MODERN 2026 DESIGN SYSTEM, SIMPLIFIED UI & ZERO-OVERFLOW EDGE SAFETY
+// =========================================================================
+function runModernDesignAndEdgeSafetyTests() {
+  console.log('\n--- 21. Testing Modern 2026 Design System, Simplified UI & Edge Safety ---');
+  try {
+    const css = fs.readFileSync('style.css', 'utf8');
+    assert(
+      css.includes('--bg:#0b0d14') &&
+      css.includes('--green:#10b981') &&
+      css.includes('html,body{max-width:100%;overflow-x:hidden;}') &&
+      css.includes('max-width:100%') &&
+      css.includes('.stats-date-row') &&
+      css.includes('.debt-actions-grid') &&
+      css.includes('.ai-more-drawer') &&
+      css.includes('.dash-cash-line') &&
+      css.includes('.wh-summary-grid') &&
+      css.includes('.client-actions'),
+      'style.css includes modern 2026 palette, global overflow-x safety, and responsive card classes'
+    );
+
+    const adminHtml = fs.readFileSync('admin/index.html', 'utf8');
+    assert(
+      adminHtml.includes('class="ai-more-drawer"') &&
+      adminHtml.includes('class="stats-date-row"') &&
+      adminHtml.includes('class="wh-summary-grid"') &&
+      adminHtml.includes('class="ai-header-flex"') &&
+      adminHtml.includes('class="ai-header-controls"') &&
+      adminHtml.includes("askAiQuick('ui-reset')") &&
+      adminHtml.includes("askAiQuick('production-plan')") &&
+      adminHtml.includes("askAiQuick('debt-action-plan')"),
+      'admin/index.html uses simplified AI drawer, responsive stats/warehouse grids, and keeps all quick actions accessible'
+    );
+
+    const adminJs = fs.readFileSync('admin/app.js', 'utf8');
+    assert(
+      adminJs.includes('class="debt-actions-grid"') &&
+      adminJs.includes('class="client-actions"') &&
+      adminJs.includes('class="dash-cash-line"') &&
+      adminJs.includes('class="order-status-select"'),
+      'admin/app.js renders edge-safe debt, client, dashboard cash, and order status markup'
+    );
+
+    const portalHtml = fs.readFileSync('index.html', 'utf8');
+    assert(
+      portalHtml.includes('./admin/') &&
+      portalHtml.includes('./agent/') &&
+      portalHtml.includes('./courier/') &&
+      portalHtml.includes('./client.html') &&
+      portalHtml.includes('overflow-x: hidden'),
+      'index.html portal includes all 4 app cards with overflow safety'
+    );
+  } catch (e) {
+    assert(false, 'Modern design & edge safety suite 21 failed', e.stack);
+  }
+}
+
 (async () => {
   await runOrderDatePickerTests();
   await runDeliveryRouteDatePickerTests();
   await runAsyncAiTests();
   await runAiAgentActionsTests();
+  await runMultiDeviceAndPermissionsTests();
+  runModernDesignAndEdgeSafetyTests();
   if (typeof runClientCheckoutRegression === 'function') await runClientCheckoutRegression();
   if (typeof globalThis.__runAdminRulesTest === 'function') await globalThis.__runAdminRulesTest();
   if (typeof globalThis.__runClientRulesTest === 'function') await globalThis.__runClientRulesTest();

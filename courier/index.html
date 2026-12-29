@@ -2,46 +2,52 @@
 <html lang="uz">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d14">
   <title>Kuryer Oynasi | TeeGu.PRO</title>
   <link rel="manifest" href="manifest.json">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@700;800;900&display=swap" rel="stylesheet">
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
   <style>
     :root {
-      --bg: #1e1e2e;
-      --bg2: #27293d;
-      --accent: #7c6af7;
-      --accent2: #56d4a0;
-      --text: #e1e1e6;
-      --text2: #a9a9b3;
-      --danger: #f75a5a;
-      --green: #56d4a0;
-      --border: rgba(255,255,255,0.05);
+      color-scheme: dark;
+      --bg: #0b0d14;
+      --bg2: #141926;
+      --bg3: #1a2030;
+      --accent: #6d5dfc;
+      --accent2: #10b981;
+      --text: #f3f5fa;
+      --text2: #9ca6be;
+      --danger: #ef4444;
+      --green: #10b981;
+      --border: rgba(255,255,255,0.08);
       --font: 'Inter', system-ui, sans-serif;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: var(--font); }
-    body { background: var(--bg); color: var(--text); -webkit-tap-highlight-color: transparent; }
+    html, body { max-width: 100%; overflow-x: hidden; }
+    body { background: var(--bg); color: var(--text); -webkit-tap-highlight-color: transparent; font-variant-numeric: tabular-nums; }
     .container { padding: 16px; max-width: 600px; margin: 0 auto; }
     
-    .header { padding: 20px 16px; text-align: center; background: var(--bg2); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; }
-    .header-title { font-weight: 900; font-size: 18px; }
+    .header { padding: 14px 16px; text-align: center; background: rgba(20,25,38,0.88); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .header-title { font-family: 'Outfit', sans-serif; font-weight: 800; font-size: 18px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     
-    .form-group { margin-bottom: 16px; }
-    .form-label { display: block; font-size: 12px; font-weight: 600; color: var(--text2); margin-bottom: 6px; }
-    .form-input { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 12px; border-radius: 12px; font-size: 15px; outline: none; }
-    .form-input:focus { border-color: var(--accent); }
+    .form-group { margin-bottom: 15px; }
+    .form-label { display: block; font-size: 11px; font-weight: 700; color: var(--text2); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.4px; }
+    .form-input { width: 100%; max-width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 11px 12px; border-radius: 12px; font-size: 15px; outline: none; transition: border-color 0.18s; }
+    .form-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(109,93,252,0.18); }
     
-    .btn { display: inline-flex; align-items: center; justify-content: center; padding: 14px; border-radius: 14px; font-weight: 700; font-size: 15px; cursor: pointer; border: none; width: 100%; transition: opacity 0.2s; text-decoration: none; }
-    .btn:active { opacity: 0.7; }
-    .btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: white; box-shadow: 0 4px 15px rgba(124, 106, 247, 0.3); }
-    .btn-outline { background: var(--bg2); color: var(--text); border: 1px solid var(--border); }
-    .btn-success { background: var(--green); color: white; box-shadow: 0 4px 15px rgba(86, 212, 160, 0.3); }
+    .btn { display: inline-flex; align-items: center; justify-content: center; padding: 13px 14px; border-radius: 13px; font-weight: 700; font-size: 14px; cursor: pointer; border: none; width: 100%; max-width: 100%; transition: opacity 0.18s, transform 0.15s; text-decoration: none; white-space: normal; text-align: center; }
+    .btn:active { opacity: 0.85; transform: scale(0.98); }
+    .btn-primary { background: linear-gradient(135deg, var(--accent), #5646f5); color: white; box-shadow: 0 4px 14px rgba(109, 93, 252, 0.28); }
+    .btn-outline { background: var(--bg3); color: var(--text); border: 1px solid var(--border); }
+    .btn-success { background: linear-gradient(135deg, var(--green), #059669); color: white; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.25); }
     
-    .login-screen { position: fixed; inset: 0; background: var(--bg); z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
-    .login-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 20px; padding: 24px; width: 100%; max-width: 400px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
+    .login-screen { position: fixed; inset: 0; background: radial-gradient(circle at top, rgba(16,185,129,0.15), transparent 48%), var(--bg); z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
+    .login-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 22px; padding: 24px; width: 100%; max-width: min(92vw, 390px); box-shadow: 0 20px 50px rgba(0,0,0,0.38); }
     
-    .order-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
+    .order-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 18px; padding: 15px; margin-bottom: 12px; }
     .order-header { display: flex; justify-content: space-between; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
     .order-id { font-weight: 900; font-size: 18px; color: var(--accent); }
     .order-date { font-size: 12px; color: var(--text2); }
@@ -54,10 +60,29 @@
     .tag { display: inline-block; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; background: rgba(255,255,255,0.1); }
     
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .toast { position: fixed; bottom: -50px; left: 50%; transform: translateX(-50%); background: var(--bg2); color: white; padding: 12px 20px; border-radius: 100px; font-size: 13px; font-weight: 700; border: 1px solid var(--border); transition: 0.3s; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
-    .toast.show { bottom: 20px; }
+    .toast { position: fixed; bottom: -50px; left: 50%; transform: translateX(-50%); background: var(--bg2); color: white; padding: 12px 20px; border-radius: 100px; font-size: 13px; font-weight: 700; border: 1px solid var(--border); transition: 0.3s; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); max-width: 92vw; text-align: center; }
+    .toast.show { bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
     .toast.success { border-color: var(--green); color: var(--green); }
     .toast.error { border-color: var(--danger); color: var(--danger); }
+
+    body { min-height: 100dvh; overflow-x: hidden; }
+    .header { padding-top: calc(16px + env(safe-area-inset-top, 0px)); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+    .container { padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px)); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+    .order-card { min-width: 0; }
+    .order-client, .order-address { overflow-wrap: anywhere; }
+    @media (hover: none) and (pointer: coarse) {
+      .form-input, input, select, textarea { font-size: 16px; }
+    }
+    @media (max-width: 360px) {
+      .container { padding: 12px; }
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    @media (min-width: 768px) {
+      .container { max-width: 960px; padding: 24px; }
+      #ordersList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+      #ordersList .order-card { margin-bottom: 0; }
+      #ordersList > div:only-child { grid-column: 1 / -1; }
+    }
   </style>
 </head>
 <body>
@@ -92,11 +117,11 @@
         <div class="container">
       <!-- Sana tanlash paneli -->
       <div style="background:var(--bg2); border:1px solid var(--border); border-radius:14px; padding:12px; margin-bottom:14px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
           <span style="font-size:12px; font-weight:700; color:var(--text2); display:flex; align-items:center; gap:6px;">
             📅 <span id="courierDateTitle">Bugungi marshrut</span>
           </span>
-          <input type="date" id="courierDateInput" class="form-input" style="width:auto; padding:6px 10px; font-size:13px; color-scheme:dark; border-radius:8px;" onchange="onCourierDateChange(this.value)">
+          <input type="date" id="courierDateInput" class="form-input" style="width:auto; max-width:100%; padding:6px 10px; font-size:13px; color-scheme:dark; border-radius:8px;" onchange="onCourierDateChange(this.value)">
         </div>
         <div style="display:flex; gap:6px;">
           <button id="courierDatePill-yesterday" type="button" class="btn btn-outline" style="padding:6px 10px; font-size:12px; flex:1;" onclick="setCourierDateQuick('yesterday')">Kecha</button>
@@ -122,7 +147,7 @@
   
   <div id="toast" class="toast"></div>
 
-  <script src="courier.js?v=8"></script>
+  <script src="courier.js?v=10"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {

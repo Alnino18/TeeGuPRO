@@ -8,7 +8,7 @@
   "scope": "./",
   "background_color": "#1e1e2e",
   "theme_color": "#ff9800",
-  "orientation": "portrait",
+  "orientation": "any",
   "icons": [
     {
       "src": "./agent-icon.png",

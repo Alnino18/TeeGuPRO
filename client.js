@@ -246,15 +246,15 @@ function renderProducts() {
     }
 
     return `
-    <div class="product-card ${qty > 0 ? 'selected' : ''}" id="pc-${pIdAttr}" style="padding:12px; display:flex; justify-content:space-between; align-items:center; background:var(--bg2); border-radius:16px; border:1px solid var(--border); box-shadow: 0 4px 12px rgba(0,0,0,0.02); transition:transform 0.2s; margin-bottom:10px;">
-      <div style="display:flex; align-items:center; gap:12px;">
-        <div style="font-size:32px; background:var(--bg3); width:50px; height:50px; display:flex; align-items:center; justify-content:center; border-radius:14px; border:1px solid var(--border);">${escapeHTML(p.emoji || '🍔')}</div>
-        <div>
-          <div style="font-weight:700; font-size:15px; margin-bottom:4px; line-height:1.2;">${escapeHTML((clientLang === 'uz' && p.nameUz) ? p.nameUz : (p.name || ''))} ${hasCustomPrice}</div>
-          <div style="color:var(--accent2); font-weight:900; font-size:14px;">${fmt(price)} <span style="font-size:11px; color:var(--text3); font-weight:600;">/ ${escapeHTML(p.unit || 'кг')}</span></div>
+    <div class="product-card ${qty > 0 ? 'selected' : ''}" id="pc-${pIdAttr}" style="padding:12px; display:flex; justify-content:space-between; align-items:center; gap:10px; min-width:0; flex-wrap:wrap; background:var(--bg2); border-radius:16px; border:1px solid var(--border); box-shadow: 0 4px 12px rgba(0,0,0,0.06); transition:transform 0.2s; margin-bottom:10px;">
+      <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1 1 150px;">
+        <div style="font-size:28px; background:var(--bg3); width:46px; height:46px; flex-shrink:0; display:flex; align-items:center; justify-content:center; border-radius:13px; border:1px solid var(--border);">${escapeHTML(p.emoji || '🍔')}</div>
+        <div style="min-width:0;">
+          <div style="font-weight:700; font-size:14px; margin-bottom:3px; line-height:1.25; overflow-wrap:anywhere;">${escapeHTML((clientLang === 'uz' && p.nameUz) ? p.nameUz : (p.name || ''))} ${hasCustomPrice}</div>
+          <div style="color:var(--accent2); font-weight:800; font-size:13px;">${fmt(price)} <span style="font-size:11px; color:var(--text3); font-weight:600;">/ ${escapeHTML(p.unit || 'кг')}</span></div>
         </div>
       </div>
-      <div>
+      <div style="flex-shrink:0; margin-left:auto;">
         ${qtyControls}
       </div>
     </div>`;
@@ -741,7 +741,76 @@ window.openClientMap = function() {
         }, function () {});
       }
     });
+  } else if (clientMapInstance) {
+    try {
+      if (clientMapInstance.container && typeof clientMapInstance.container.fitToViewport === 'function') {
+        clientMapInstance.container.fitToViewport();
+      }
+    } catch (e) {}
   }
+}
+
+window.detectClientLocation = function() {
+  const showLocMsg = (msg) => {
+    const locStatus = document.getElementById('locationStatus');
+    if (locStatus) {
+      locStatus.style.display = 'block';
+      locStatus.textContent = msg;
+    }
+    if (typeof showToast === 'function') showToast(msg);
+  };
+  if (typeof window !== 'undefined' && window.isSecureContext === false) {
+    showLocMsg(clientLang === 'uz' ? '🔒 GPS uchun HTTPS ulanish talab qilinadi' : '🔒 Для GPS требуется защищённое соединение HTTPS');
+    return;
+  }
+  if (typeof navigator === 'undefined' || !navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+    showLocMsg(clientLang === 'uz' ? '⚠️ Qurilmada geolokatsiya mavjud emas' : '⚠️ Геолокация недоступна');
+    return;
+  }
+  const onSuccess = (pos) => {
+    clientLat = pos.coords.latitude;
+    clientLng = pos.coords.longitude;
+    if (clientMapInstance && typeof clientMapInstance.setCenter === 'function') {
+      clientMapInstance.setCenter([clientLat, clientLng], 16);
+    }
+    showLocMsg(clientLang === 'uz' ? '✅ Lokatsiya aniqlandi' : '✅ Геопозиция определена');
+  };
+  const onFinalErr = (err) => {
+    if (err && err.code === 1) {
+      showLocMsg(clientLang === 'uz'
+        ? '📍 Joylashuvga ruxsat berilmagan. Brauzer/telefon sozlamalaridan GPS ruxsatini yoqing'
+        : '📍 Доступ к геолокации запрещён. Разрешите GPS в настройках браузера/телефона');
+    } else {
+      showLocMsg(clientLang === 'uz' ? '📍 Joylashuvni aniqlab bo\'lmadi' : '📍 Не удалось определить геопозицию');
+    }
+  };
+  navigator.geolocation.getCurrentPosition(
+    onSuccess,
+    (err) => {
+      if (err && (err.code === 2 || err.code === 3)) {
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          onFinalErr,
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 }
+        );
+      } else {
+        onFinalErr(err);
+      }
+    },
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+  );
+};
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const __onClientViewportChange = () => {
+    try {
+      if (clientMapInstance && clientMapInstance.container && typeof clientMapInstance.container.fitToViewport === 'function') {
+        clientMapInstance.container.fitToViewport();
+      }
+    } catch (e) {}
+  };
+  window.addEventListener('resize', __onClientViewportChange);
+  window.addEventListener('orientationchange', __onClientViewportChange);
 }
 
 window.closeClientMap = function() {

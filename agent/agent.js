@@ -354,13 +354,13 @@ function renderProducts() {
     const pIdAttr = escapeAttr(String(p.id));
     return `
       <div class="product-row">
-        <div style="flex:1">
-          <div style="font-weight:700; font-size:15px;">${p.emoji || '🥗'} ${escapeHTML(pName)}${stockBadge}</div>
+        <div style="flex:1; min-width:0;">
+          <div style="font-weight:700; font-size:14px; overflow-wrap:anywhere;">${p.emoji || '🥗'} ${escapeHTML(pName)}${stockBadge}</div>
           <div style="font-size:12px; color:var(--text2)">${Number(price).toLocaleString('ru-RU')} so'm / ${pUnitEsc}</div>
         </div>
-        <div style="display:flex; align-items:center; gap:12px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
           <button class="qty-btn" data-pid="${pIdAttr}" onclick="updateQty(this.dataset.pid, -1)">-</button>
-          <div style="font-weight:900; font-size:16px; width:24px; text-align:center;">${qty}</div>
+          <div style="font-weight:800; font-size:15px; min-width:24px; text-align:center;">${qty}</div>
           <button class="qty-btn" data-pid="${pIdAttr}" onclick="updateQty(this.dataset.pid, 1)">+</button>
         </div>
       </div>
@@ -747,27 +747,59 @@ function saveAgentMap() {
 }
 
 function getMyLocation() {
-  if (navigator.geolocation) {
-    showToast("Joylashuv aniqlanmoqda...", 'info');
-    navigator.geolocation.getCurrentPosition(
-      position => {
-        const lat = position.coords.latitude;
-        const lng = position.coords.longitude;
-        pendingAgentLat = lat;
-        pendingAgentLng = lng;
-        if(agentMapInstance) {
-          agentMapInstance.setCenter([lat, lng], 16);
-        }
-        showToast("Joylashuv topildi", 'success');
-      },
-      err => {
-        showToast("Joylashuvni aniqlab bo'lmadi. GPS yoniqligiga ishonch hosil qiling.", 'error');
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
-  } else {
-    showToast("Qurilmangiz joylashuv aniqlashni qo'llab-quvvatlamaydi", 'error');
+  if (typeof window !== 'undefined' && window.isSecureContext === false) {
+    showToast("🔒 GPS uchun HTTPS ulanish talab qilinadi.", 'error');
+    return;
   }
+  if (!navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+    showToast("Qurilmangiz joylashuv aniqlashni qo'llab-quvvatlamaydi", 'error');
+    return;
+  }
+  showToast("Joylashuv aniqlanmoqda...", 'info');
+  const onSuccess = position => {
+    const lat = position.coords.latitude;
+    const lng = position.coords.longitude;
+    pendingAgentLat = lat;
+    pendingAgentLng = lng;
+    if (agentMapInstance) {
+      agentMapInstance.setCenter([lat, lng], 16);
+    }
+    showToast("Joylashuv topildi", 'success');
+  };
+  const onFinalError = err => {
+    if (err && err.code === 1) {
+      showToast("📍 Joylashuvga ruxsat berilmagan. Brauzer yoki telefon sozlamalaridan GPS ruxsatini yoqing.", 'error');
+    } else {
+      showToast("Joylashuvni aniqlab bo'lmadi. GPS yoniqligiga ishonch hosil qiling.", 'error');
+    }
+  };
+  navigator.geolocation.getCurrentPosition(
+    onSuccess,
+    err => {
+      if (err && (err.code === 2 || err.code === 3)) {
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          onFinalError,
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 }
+        );
+      } else {
+        onFinalError(err);
+      }
+    },
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+  );
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const __onAgentViewportChange = () => {
+    try {
+      if (agentMapInstance && agentMapInstance.container && typeof agentMapInstance.container.fitToViewport === 'function') {
+        agentMapInstance.container.fitToViewport();
+      }
+    } catch (e) {}
+  };
+  window.addEventListener('resize', __onAgentViewportChange);
+  window.addEventListener('orientationchange', __onAgentViewportChange);
 }
 
 function applySharedUiConfig(cfg, appName) {

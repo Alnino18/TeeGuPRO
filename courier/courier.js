@@ -407,14 +407,28 @@ function optimizeCourierRoute() {
     renderOrders();
   };
 
-  if (navigator.geolocation) {
+  if (navigator.geolocation && typeof navigator.geolocation.getCurrentPosition === 'function' && !(typeof window !== 'undefined' && window.isSecureContext === false)) {
+    const onGeoErr = err => {
+      if (err && err.code === 1) {
+        showToast("📍 GPS ruxsati berilmagan — standart markazdan marshrut tuzildi", 'info');
+      }
+      console.warn("GPS ruxsat berilmadi, standart markazdan boshlanadi:", err && err.message ? err.message : '');
+      runTSP(41.2995, 69.2401);
+    };
     navigator.geolocation.getCurrentPosition(
       pos => runTSP(pos.coords.latitude, pos.coords.longitude),
       err => {
-        console.warn("GPS ruxsat berilmadi, standart markazdan boshlanadi:", err.message);
-        runTSP(41.2995, 69.2401);
+        if (err && (err.code === 2 || err.code === 3)) {
+          navigator.geolocation.getCurrentPosition(
+            pos => runTSP(pos.coords.latitude, pos.coords.longitude),
+            onGeoErr,
+            { enableHighAccuracy: false, timeout: 8000, maximumAge: 120000 }
+          );
+        } else {
+          onGeoErr(err);
+        }
       },
-      { timeout: 7000 }
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 45000 }
     );
   } else {
     runTSP(41.2995, 69.2401);
@@ -472,7 +486,7 @@ function renderOrders(customOrders, targetDate) {
     
     let mapBtn = '';
     if (coords) {
-      mapBtn = `<a href="yandexnavi://build_route_on_map?lat_to=${coords.lat}&lon_to=${coords.lng}" data-web-fallback="https://yandex.ru/maps/?rtext=~${coords.lat},${coords.lng}" onclick="openNavigator(event, ${coords.lat}, ${coords.lng})" class="btn btn-outline" style="padding:10px; flex:1" title="Yandex Navigator">🧭 Navigator</a>`;
+      mapBtn = `<a href="yandexnavi://build_route_on_map?lat_to=${coords.lat}&lon_to=${coords.lng}" data-web-fallback="https://yandex.ru/maps/?rtext=~${coords.lat},${coords.lng}" onclick="openNavigator(event, ${coords.lat}, ${coords.lng})" class="btn btn-outline" style="padding:10px; flex:1 1 120px; min-width:0;" title="Yandex Navigator">🧭 Navigator</a>`;
     }
     
     let stepBadge = '';
@@ -517,9 +531,9 @@ function renderOrders(customOrders, targetDate) {
         </div>
         
         <div style="display:flex; flex-direction:column; gap:8px;">
-          <div style="display:flex; gap:8px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
             ${mapBtn}
-            <button class="btn btn-primary" style="padding:10px; flex:1; font-size:13px; background:linear-gradient(135deg, #7c6af7, #ff9800);" data-oid="${oIdEsc}" onclick="sendOnMyWayNotification(this.dataset.oid)">
+            <button class="btn btn-primary" style="padding:10px; flex:1 1 140px; min-width:0; font-size:13px; background:linear-gradient(135deg, #6d5dfc, #f59e0b);" data-oid="${oIdEsc}" onclick="sendOnMyWayNotification(this.dataset.oid)">
               📲 Yo'ldaman (~15 daq)
             </button>
           </div>

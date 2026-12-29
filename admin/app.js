@@ -1279,16 +1279,16 @@ function renderOrdersList(filterText='',dateFilter=state.dateFilter){
     return`<div class="order-item payment-${pc[o.payment] || ''}">
       <div class="order-top">
         <div>
-          <div class="order-client" style="display:flex;align-items:center;gap:6px;">
+          <div class="order-client" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             ${escapeHTML(o.client || 'Noma\'lum mijoz')}
-            ${o.agent ? `<span style="font-size:10px;background:rgba(255,152,0,0.15);color:#ff9800;padding:2px 6px;border-radius:6px;border:1px solid rgba(255,152,0,0.3);font-weight:800;">👨‍💼 ${escapeHTML(o.agent)}</span>` : ''}
+            ${o.agent ? `<span style="font-size:10px;background:rgba(245,158,11,0.15);color:var(--orange);padding:2px 6px;border-radius:6px;border:1px solid rgba(245,158,11,0.3);font-weight:800;">👨‍💼 ${escapeHTML(o.agent)}</span>` : ''}
           </div>
           <div class="order-meta">${ds} · ${escapeHTML(o.type || 'Dostavka')}</div>
         </div>
-        <div style="text-align:right;">
+        <div class="order-status-wrap">
           <div class="order-badge ${pc[o.payment] || ''}">${pi[o.payment]||'💳'} ${escapeHTML(o.payment || '')}</div>
-          <div style="margin-top:4px; margin-bottom:4px;">${o.sent?'<span class="sent-badge">✅ TG</span>':'<span class="unsent-badge">❌ TG</span>'}</div>
-          <select onchange="updateOrderStatus('${oId}', this.value)" style="background:var(--bg3); color:var(--text); border:1px solid var(--border); padding:2px 4px; border-radius:4px; font-size:11px; width:100%;">
+          <div>${o.sent?'<span class="sent-badge">✅ TG</span>':'<span class="unsent-badge">❌ TG</span>'}</div>
+          <select class="order-status-select" onchange="updateOrderStatus('${oId}', this.value)">
             <option value="new" ${!o.status || o.status==='new' ? 'selected' : ''}>🆕 ${lang==='uz'?'Yangi':'Новый'}</option>
             <option value="preparing" ${o.status==='preparing' ? 'selected' : ''}>👨‍🍳 ${lang==='uz'?'Tayyorlanmoqda':'Готовится'}</option>
             <option value="delivering" ${o.status==='delivering' ? 'selected' : ''}>🛵 ${lang==='uz'?'Yo\'lda':'В пути'}</option>
@@ -1927,7 +1927,7 @@ function renderDebts(){
       ${paymentsLogHtml}
       <div class="debt-meta">${lang === 'uz' ? 'Buyurtmalar' : 'Заказов'}: ${data.orders.length}${data.promiseDate ? ` · ${promiseText}` : ''}</div>
       <div class="debt-orders">${data.orders.map(o => { const d = new Date(o.date); const ds = isNaN(d.getTime()) ? '—' : d.toLocaleDateString('ru-RU'); return `• ${ds} — ${fmt(Number(o.total) || 0)} so'm${o.partialPaid ? ` (${lang === 'uz' ? 'qoldi' : 'осталось'}: ${fmt((Number(o.total) || 0) - (Number(o.partialPaid) || 0))})` : ''}`; }).join('<br>')}</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+      <div class="debt-actions-grid">
         <button class="debt-paid-btn" onclick="openFullDebtPay('${safeCid}',${remaining})">✅ ${lang === 'uz' ? "To'ladi" : 'Оплатил'}</button>
         <button class="debt-partial-btn" onclick="openPartialPay('${safeCid}',${remaining})">💰 ${lang === 'uz' ? 'Qisman to\'lov' : 'Частично'}</button>
         <button class="btn btn-outline btn-sm" onclick="setDebtPromiseDate('${safeCid}')">${promiseText}</button>
@@ -2438,10 +2438,10 @@ function renderClientsList(filterText=''){
         <div class="client-info">${ti[c.type]||'📍'} ${escapeHTML(c.type||'кафе')}${c.phone?' · '+escapeHTML(c.phone):''}</div>
         <div class="client-info">${lang==='uz'?'Buyurtmalar':'Заказов'}: <b>${orders.length}</b> · ${fmt(orders.reduce((s,o)=>s+(Number(o.total)||0),0))} so'm</div>
       </div>
-      <div style="display:flex;gap:5px;flex-shrink:0">
-        <button onclick="openCoordModal('${cId}')" style="background:rgba(90,180,247,.12);border:1px solid rgba(90,180,247,.3);color:var(--blue);border-radius:10px;padding:8px 9px;cursor:pointer;font-size:14px;transition:all .2s" title="Координаты">${c.lat?'📍':'🗺️'}</button>
-        <button onclick="openEditClientModal('${cId}')" style="background:rgba(124,106,247,.12);border:1px solid rgba(124,106,247,.3);color:var(--accent);border-radius:10px;padding:8px 9px;cursor:pointer;font-size:14px;transition:all .2s">✏️</button>
-        <button onclick="deleteClient('${cId}')" style="background:rgba(247,90,90,.12);border:1px solid rgba(247,90,90,.3);color:var(--danger);border-radius:10px;padding:8px 9px;cursor:pointer;font-size:14px;transition:all .2s">🗑</button>
+      <div class="client-actions">
+        <button onclick="openCoordModal('${cId}')" style="background:rgba(59,130,246,.12);border:1px solid rgba(59,130,246,.3);color:var(--blue);border-radius:10px;padding:8px 9px;cursor:pointer;font-size:14px;transition:all .2s" title="Координаты">${c.lat?'📍':'🗺️'}</button>
+        <button onclick="openEditClientModal('${cId}')" style="background:rgba(109,93,252,.12);border:1px solid rgba(109,93,252,.3);color:var(--accent);border-radius:10px;padding:8px 9px;cursor:pointer;font-size:14px;transition:all .2s">✏️</button>
+        <button onclick="deleteClient('${cId}')" style="background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.3);color:var(--danger);border-radius:10px;padding:8px 9px;cursor:pointer;font-size:14px;transition:all .2s">🗑</button>
       </div>
     </div>`;
   }).join('');
@@ -3330,12 +3330,12 @@ function renderDashboard(){
   const chartCardHtml = buildDashboardRevenueChart(chartDays);
 
   el.innerHTML=`
-    <div style="text-align:center;margin-bottom:20px">
-      <div style="font-size:56px;font-weight:900;letter-spacing:-2px;background:linear-gradient(135deg,var(--accent),var(--accent2));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;line-height:1">${timeStr}</div>
-      <div style="font-size:13px;color:var(--text2);margin-top:4px;text-transform:capitalize">${dateStr}</div>
-      <div id="onlineStatusWrap" style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:11px;color:var(--text3)"><div id="onlineIndicator" style="width:8px;height:8px;border-radius:50%;background:${(typeof navigator !== 'undefined' && navigator.onLine === false) ? 'var(--danger)' : 'var(--green)'};flex-shrink:0"></div><span id="onlineIndicatorText">${(typeof navigator !== 'undefined' && navigator.onLine === false) ? (lang === 'uz' ? 'Oflayn - mahalliy saqlanmoqda' : 'Оффлайн - сохранение локально') : (lang === 'uz' ? 'Onlayn' : 'Онлайн')}</span></div>
+    <div style="text-align:center;margin-bottom:14px">
+      <div class="dash-hero-clock" style="font-size:clamp(36px,9vw,48px);font-weight:800;letter-spacing:-1.5px;background:linear-gradient(135deg,var(--accent),var(--accent2));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;line-height:1.05">${timeStr}</div>
+      <div style="font-size:12px;color:var(--text2);margin-top:4px;text-transform:capitalize">${dateStr}</div>
+      <div id="onlineStatusWrap" style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:3px 10px;border-radius:99px;background:var(--card);border:1px solid var(--border);font-size:11px;color:var(--text2)"><div id="onlineIndicator" style="width:7px;height:7px;border-radius:50%;background:${(typeof navigator !== 'undefined' && navigator.onLine === false) ? 'var(--danger)' : 'var(--green)'};flex-shrink:0"></div><span id="onlineIndicatorText">${(typeof navigator !== 'undefined' && navigator.onLine === false) ? (lang === 'uz' ? 'Oflayn - mahalliy saqlanmoqda' : 'Оффлайн - сохранение локально') : (lang === 'uz' ? 'Onlayn' : 'Онлайн')}</span></div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px">
+    <div class="dash-rev-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px">
       <div style="background:linear-gradient(135deg,rgba(124,106,247,.2),rgba(86,212,160,.1));border:1px solid rgba(124,106,247,.3);border-radius:16px;padding:12px;text-align:center">
         <div style="font-size:10px;color:var(--text2);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">${lang==='uz'?'Bugun tushum (Kassa)':'Сегодня (Касса)'}</div>
         <div style="font-size:22px;font-weight:900;color:var(--accent2)">${fmt(todayRev)}</div>
@@ -3356,22 +3356,22 @@ function renderDashboard(){
       </div>
     </div>
     <!-- CASH-BASIS CONSIGNMENT ACCOUNTING BREAKDOWN -->
-    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:10px 14px;margin-bottom:12px;display:flex;flex-direction:column;gap:6px;font-size:12px">
-      <div style="display:flex;justify-content:space-between;align-items:center">
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:11px 14px;margin-bottom:12px;display:flex;flex-direction:column;gap:7px;font-size:12px">
+      <div class="dash-cash-line">
         <span style="color:var(--orange);font-weight:700">⏳ ${lang==='uz'?'Bugun konsignatsiyaga berildi':'Отдано под реализацию (сегодня)'}:</span>
         <b style="color:var(--orange);font-size:13px">${fmt(todayBreakdown.consignmentGivenToday)} so'm</b>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px dashed var(--border);padding-top:6px">
+      <div class="dash-cash-line" style="border-top:1px dashed var(--border);padding-top:7px">
         <span style="color:var(--green);font-weight:700">🤝 ${lang==='uz'?'Bugun undirilgan qarzlar':'Взыскано долгов (сегодня)'}:</span>
         <b style="color:var(--green);font-size:13px">+${fmt(todayBreakdown.repaidDebtRev)} so'm</b>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border);padding-top:6px;font-size:11px;color:var(--text2)">
+      <div class="dash-cash-line" style="border-top:1px solid var(--border);padding-top:7px;font-size:11px;color:var(--text2)">
         <span>💵 ${lang==='uz'?'Naqd / Klik tushum':'Наличные / Клик'}: ${fmt(todayBreakdown.immediateCashRev)} so'm</span>
         <span>💰 ${lang==='uz'?'Jami kassa':'Итого касса'}: <b style="color:var(--accent2)">${fmt(todayBreakdown.totalRealizedRev)} so'm</b></span>
       </div>
     </div>
     ${chartCardHtml}
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:14px">
+    <div class="dash-kpi-grid" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:14px">
       <div onclick="showPage('delivery')" style="background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px;text-align:center;cursor:pointer">
         <div style="font-size:22px">🚚</div>
         <div style="font-size:20px;font-weight:900;margin:2px 0">${todayDelivered}/${todayCount}</div>
@@ -3407,7 +3407,7 @@ function renderDashboard(){
         <span style="font-size:12px;font-weight:700;color:var(--accent)">${lang==='uz'?'Ochish ›':'Открыть ›'}</span>
       </div>`;
     })()}
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+    <div class="dash-quick-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
       <button id="dashQuickOrderBtn" onclick="showPage('new-order')" class="btn btn-primary" style="border-radius:14px;padding:13px 8px;font-size:13px">➕ ${lang==='uz'?'Buyurtma':'Заказ'}</button>
       <button id="dashQuickDriveBtn" onclick="openDriveModeModal()" class="btn btn-success" style="border-radius:14px;padding:13px 8px;font-size:13px">🚗 ${lang==='uz'?'Rulda Rejimi':'За рулём'}</button>
       <button id="dashQuickWarehouseBtn" onclick="showPage('warehouse')" class="btn btn-outline" style="border-radius:14px;padding:13px 8px;font-size:13px;border-color:rgba(45,212,160,.45);color:var(--green)">🏭 ${lang==='uz'?'Sklad':'Склад'}</button>
@@ -3512,13 +3512,87 @@ function saveClientCoords(){
   if(mapInstance){ renderMap(); }
   showToast('📍 '+(lang==='uz'?'Saqlandi':'Сохранено'),'success');
 }
+function syncHeaderStickyOffset() {
+  try {
+    if (typeof document === 'undefined' || !document.documentElement || !document.documentElement.style) return;
+    const hdr = typeof document.querySelector === 'function' ? document.querySelector('.header') : null;
+    const h = hdr && Number(hdr.offsetHeight) > 0 ? Math.round(Number(hdr.offsetHeight)) : 0;
+    if (h > 0 && typeof document.documentElement.style.setProperty === 'function') {
+      document.documentElement.style.setProperty('--header-h', h + 'px');
+    }
+  } catch (e) {}
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const __onViewportChange = () => {
+    syncHeaderStickyOffset();
+    try { if (mapInstance && typeof mapInstance.invalidateSize === 'function') mapInstance.invalidateSize(); } catch (e) {}
+    try { if (adminPickerMapInstance && adminPickerMapInstance.container && typeof adminPickerMapInstance.container.fitToViewport === 'function') adminPickerMapInstance.container.fitToViewport(); } catch (e) {}
+  };
+  window.addEventListener('resize', __onViewportChange);
+  window.addEventListener('orientationchange', __onViewportChange);
+  setTimeout(syncHeaderStickyOffset, 0);
+}
+
+function requestDeviceLocation(onSuccess, onError, opts = {}) {
+  const silent = Boolean(opts && opts.silent);
+  if (typeof window !== 'undefined' && window.isSecureContext === false) {
+    if (!silent) {
+      showToast(lang === 'uz'
+        ? '🔒 GPS uchun HTTPS ulanish talab qilinadi'
+        : '🔒 Для GPS требуется защищённое соединение HTTPS', 'error');
+    }
+    if (typeof onError === 'function') onError({ code: 1, reason: 'insecure' });
+    return;
+  }
+  if (typeof navigator === 'undefined' || !navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+    if (!silent) {
+      showToast(lang === 'uz'
+        ? '⚠️ Qurilmangizda geolokatsiya mavjud emas'
+        : '⚠️ Геолокация недоступна на этом устройстве', 'error');
+    }
+    if (typeof onError === 'function') onError({ code: 0, reason: 'unsupported' });
+    return;
+  }
+
+  const handleFinalError = (err) => {
+    if (!silent) {
+      if (err && err.code === 1) {
+        showToast(lang === 'uz'
+          ? '📍 Joylashuvga ruxsat berilmagan. Brauzer/qurilma sozlamalaridan GPS ruxsatini yoqing'
+          : '📍 Доступ к геолокации запрещён. Разрешите GPS в настройках браузера/устройства', 'error');
+      } else {
+        showToast(lang === 'uz'
+          ? '📍 Joylashuvni aniqlab bo\'lmadi (GPS signal yo\'q)'
+          : '📍 Не удалось определить геопозицию', 'error');
+      }
+    }
+    if (typeof onError === 'function') onError(err);
+  };
+
+  navigator.geolocation.getCurrentPosition(
+    onSuccess,
+    (err) => {
+      if (err && (err.code === 2 || err.code === 3)) {
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          handleFinalError,
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 }
+        );
+      } else {
+        handleFinalError(err);
+      }
+    },
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+  );
+}
+
 function detectMyLocation(){
-  if(!navigator.geolocation){showToast('⚠️ Геолокация недоступна','error');return;}
-  navigator.geolocation.getCurrentPosition(p=>{
-    document.getElementById('coordLat').value=p.coords.latitude.toFixed(6);
-    document.getElementById('coordLng').value=p.coords.longitude.toFixed(6);
-    showToast('📍 OK','success');
-  },()=>showToast('❌ Нет доступа','error'));
+  requestDeviceLocation(p => {
+    document.getElementById('coordLat').value = p.coords.latitude.toFixed(6);
+    document.getElementById('coordLng').value = p.coords.longitude.toFixed(6);
+    showToast('📍 OK', 'success');
+  });
 }
 
 // ==================== OFFLINE SYNC ====================
@@ -3696,11 +3770,24 @@ window.openAdminMapPicker = function() {
            ymaps.geolocation.get({ provider: 'browser', mapStateAutoApply: true }).then(function (result) {
              const pos = result?.geoObjects?.position || result?.geoObjects?.get?.(0)?.geometry?.getCoordinates?.();
              if (pos && adminPickerMapInstance) adminPickerMapInstance.setCenter(pos, 16);
-           }).catch(() => {});
+           }).catch(() => {
+             requestDeviceLocation(p => {
+               if (adminPickerMapInstance) adminPickerMapInstance.setCenter([p.coords.latitude, p.coords.longitude], 16);
+             }, null, { silent: true });
+           });
+         } else {
+           requestDeviceLocation(p => {
+             if (adminPickerMapInstance) adminPickerMapInstance.setCenter([p.coords.latitude, p.coords.longitude], 16);
+           }, null, { silent: true });
          }
       }
     });
   } else if (adminPickerMapInstance) {
+     try {
+       if (adminPickerMapInstance.container && typeof adminPickerMapInstance.container.fitToViewport === 'function') {
+         adminPickerMapInstance.container.fitToViewport();
+       }
+     } catch (e) {}
      const currLat = parseFloat(document.getElementById('coordLat').value);
      const currLng = parseFloat(document.getElementById('coordLng').value);
      if(!isNaN(currLat) && !isNaN(currLng)) {
@@ -3708,6 +3795,20 @@ window.openAdminMapPicker = function() {
      }
   }
 }
+
+window.detectAdminPickerLocation = function() {
+  showToast(lang === 'uz' ? '📡 Joylashuv aniqlanmoqda...' : '📡 Определение геопозиции...', 'info');
+  requestDeviceLocation(p => {
+    const lat = p.coords.latitude;
+    const lng = p.coords.longitude;
+    const latEl = document.getElementById('coordLat');
+    const lngEl = document.getElementById('coordLng');
+    if (latEl) latEl.value = lat.toFixed(6);
+    if (lngEl) lngEl.value = lng.toFixed(6);
+    if (adminPickerMapInstance) adminPickerMapInstance.setCenter([lat, lng], 16);
+    showToast('📍 OK', 'success');
+  });
+};
 
 window.closeAdminMapPicker = function() {
   document.getElementById('adminMapOverlay').classList.remove('open');
@@ -4517,6 +4618,24 @@ function toggleVoiceInput() {
       console.warn('Speech recognition error:', errCode);
       isAiRecording = false;
       if (micBtn) micBtn.classList.remove('recording');
+      if (errCode === 'not-allowed' || errCode === 'permission-denied') {
+        showToast(lang === 'uz'
+          ? '🎙️ Mikrofonga ruxsat berilmagan. Brauzer/telefon sozlamalaridan mikrofon ruxsatini yoqing'
+          : '🎙️ Доступ к микрофону запрещён. Разрешите микрофон в настройках браузера', 'error');
+        return;
+      }
+      if (errCode === 'audio-capture') {
+        showToast(lang === 'uz'
+          ? '🎙️ Mikrofon topilmadi yoki boshqa ilova band qilgan'
+          : '🎙️ Микрофон не найден или занят другим приложением', 'error');
+        return;
+      }
+      if (errCode === 'no-speech') {
+        showToast(lang === 'uz'
+          ? '🎤 Ovoz eshitilmadi, qaytadan urinib ko\'ring'
+          : '🎤 Речь не услышана, попробуйте ещё раз', 'info');
+        return;
+      }
       if (!fallbackTriggered && (errCode === 'language-not-supported' || errCode === 'service-not-allowed' || errCode === 'network') && typeof startGeminiMicRecorder === 'function' && typeof canUseGeminiMicRecorder === 'function' && canUseGeminiMicRecorder()) {
         fallbackTriggered = true;
         startGeminiMicRecorder('chat', recLang);
@@ -6798,6 +6917,12 @@ function stopGeminiMicRecorder() {
 }
 
 async function startGeminiMicRecorder(mode, recLang) {
+  if (typeof window !== 'undefined' && window.isSecureContext === false) {
+    showToast(lang === 'uz'
+      ? '🔒 Mikrofon uchun HTTPS ulanish talab qilinadi'
+      : '🔒 Для микрофона требуется защищённое соединение HTTPS', 'error');
+    return false;
+  }
   if (!canUseGeminiMicRecorder()) {
     showToast(lang === 'uz' ? 'Brauzerda mikrofon yozish qo\'llanmaydi' : 'Микрофон не поддерживается браузером', 'error');
     return false;
@@ -6872,7 +6997,16 @@ async function startGeminiMicRecorder(mode, recLang) {
     geminiMicState.active = false;
     if (mode === 'drive') isDriveRecording = false; else isAiRecording = false;
     if (targetBtn) targetBtn.classList.remove('recording');
-    showToast(lang === 'uz' ? 'Mikrofonga ruxsat berilmadi' : 'Нет доступа к микрофону', 'error');
+    const errName = e && e.name ? String(e.name) : '';
+    if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+      showToast(lang === 'uz' ? '🎙️ Mikrofon qurilmasi topilmadi' : '🎙️ Микрофон не найден', 'error');
+    } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+      showToast(lang === 'uz' ? '🎙️ Mikrofon boshqa ilova tomonidan band qilingan' : '🎙️ Микрофон занят другим приложением', 'error');
+    } else {
+      showToast(lang === 'uz'
+        ? '🎙️ Mikrofonga ruxsat berilmagan. Brauzer/telefon sozlamalaridan yoqing'
+        : '🎙️ Нет доступа к микрофону. Разрешите доступ в настройках браузера', 'error');
+    }
     return false;
   }
 }
@@ -7952,6 +8086,24 @@ function toggleDriveVoiceOrder() {
       const errCode = ev && ev.error ? String(ev.error) : '';
       isDriveRecording = false;
       if (btn) btn.classList.remove('recording');
+      if (errCode === 'not-allowed' || errCode === 'permission-denied') {
+        showToast(lang === 'uz'
+          ? '🎙️ Mikrofonga ruxsat berilmagan. Brauzer/telefon sozlamalaridan mikrofon ruxsatini yoqing'
+          : '🎙️ Доступ к микрофону запрещён. Разрешите микрофон в настройках браузера', 'error');
+        return;
+      }
+      if (errCode === 'audio-capture') {
+        showToast(lang === 'uz'
+          ? '🎙️ Mikrofon topilmadi yoki boshqa ilova band qilgan'
+          : '🎙️ Микрофон не найден или занят другим приложением', 'error');
+        return;
+      }
+      if (errCode === 'no-speech') {
+        showToast(lang === 'uz'
+          ? '🎤 Ovoz eshitilmadi, qaytadan urinib ko\'ring'
+          : '🎤 Речь не услышана, попробуйте ещё раз', 'info');
+        return;
+      }
       if (!fallbackTriggered && (errCode === 'language-not-supported' || errCode === 'service-not-allowed' || errCode === 'network') && typeof startGeminiMicRecorder === 'function' && typeof canUseGeminiMicRecorder === 'function' && canUseGeminiMicRecorder()) {
         fallbackTriggered = true;
         startGeminiMicRecorder('drive', recLang);

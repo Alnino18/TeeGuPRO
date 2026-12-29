@@ -2,63 +2,90 @@
 <html lang="uz">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d14">
   <title>Agent Oynasi | TeeGu.PRO</title>
   <link rel="manifest" href="manifest.json">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@700;800;900&display=swap" rel="stylesheet">
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
   <script src="https://api-maps.yandex.ru/2.1/?apikey=72b7a2d8-2169-4eeb-b6b6-a19da4c0a5f0&lang=ru_RU"></script>
   <style>
     :root {
-      --bg: #1e1e2e;
-      --bg2: #27293d;
-      --accent: #ff9800;
-      --accent2: #ff5722;
-      --text: #e1e1e6;
-      --text2: #a9a9b3;
-      --danger: #f75a5a;
-      --green: #56d4a0;
-      --border: rgba(255,255,255,0.05);
+      color-scheme: dark;
+      --bg: #0b0d14;
+      --bg2: #141926;
+      --bg3: #1a2030;
+      --accent: #f59e0b;
+      --accent2: #fb923c;
+      --text: #f3f5fa;
+      --text2: #9ca6be;
+      --danger: #ef4444;
+      --green: #10b981;
+      --border: rgba(255,255,255,0.08);
       --font: 'Inter', system-ui, sans-serif;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: var(--font); }
-    body { background: var(--bg); color: var(--text); -webkit-tap-highlight-color: transparent; }
+    html, body { max-width: 100%; overflow-x: hidden; }
+    body { background: var(--bg); color: var(--text); -webkit-tap-highlight-color: transparent; font-variant-numeric: tabular-nums; }
     .container { padding: 16px; max-width: 600px; margin: 0 auto; padding-bottom: 80px; }
     
-    .header { padding: 20px 16px; text-align: center; background: var(--bg2); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; }
-    .header-title { font-weight: 900; font-size: 18px; }
+    .header { padding: 14px 16px; text-align: center; background: rgba(20,25,38,0.88); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .header-title { font-family: 'Outfit', sans-serif; font-weight: 800; font-size: 18px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     
-    .form-group { margin-bottom: 16px; }
-    .form-label { display: block; font-size: 12px; font-weight: 600; color: var(--text2); margin-bottom: 6px; }
-    .form-input { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 12px; border-radius: 12px; font-size: 15px; outline: none; }
-    .form-input:focus { border-color: var(--accent); }
+    .form-group { margin-bottom: 15px; }
+    .form-label { display: block; font-size: 11px; font-weight: 700; color: var(--text2); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.4px; }
+    .form-input { width: 100%; max-width: 100%; min-width: 0; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 11px 12px; border-radius: 12px; font-size: 15px; outline: none; transition: border-color 0.18s; }
+    .form-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(245,158,11,0.18); }
     
-    .btn { display: inline-flex; align-items: center; justify-content: center; padding: 14px; border-radius: 14px; font-weight: 700; font-size: 15px; cursor: pointer; border: none; width: 100%; transition: opacity 0.2s; text-decoration: none; }
-    .btn:active { opacity: 0.7; }
-    .btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: white; box-shadow: 0 4px 15px rgba(255, 152, 0, 0.3); }
-    .btn-outline { background: var(--bg2); color: var(--text); border: 1px solid var(--border); }
-    .btn-success { background: var(--green); color: white; box-shadow: 0 4px 15px rgba(86, 212, 160, 0.3); }
-    .btn-danger { background: var(--danger); color: white; box-shadow: 0 4px 15px rgba(247, 90, 90, 0.3); }
+    .btn { display: inline-flex; align-items: center; justify-content: center; padding: 13px 14px; border-radius: 13px; font-weight: 700; font-size: 14px; cursor: pointer; border: none; width: 100%; max-width: 100%; transition: opacity 0.18s, transform 0.15s; text-decoration: none; white-space: normal; text-align: center; }
+    .btn:active { opacity: 0.85; transform: scale(0.98); }
+    .btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #0b0d14; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.28); }
+    .btn-outline { background: var(--bg3); color: var(--text); border: 1px solid var(--border); }
+    .btn-success { background: linear-gradient(135deg, var(--green), #059669); color: white; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.25); }
+    .btn-danger { background: var(--danger); color: white; }
     
-    .login-screen { position: fixed; inset: 0; background: var(--bg); z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
-    .login-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 20px; padding: 24px; width: 100%; max-width: 400px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
+    .login-screen { position: fixed; inset: 0; background: radial-gradient(circle at top, rgba(245,158,11,0.16), transparent 48%), var(--bg); z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
+    .login-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 22px; padding: 24px; width: 100%; max-width: min(92vw, 390px); box-shadow: 0 20px 50px rgba(0,0,0,0.38); }
     
-    .order-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
-    .order-header { display: flex; justify-content: space-between; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
-    .order-id { font-weight: 900; font-size: 18px; color: var(--accent); }
+    .order-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 18px; padding: 15px; margin-bottom: 12px; min-width: 0; }
+    .order-header { display: flex; justify-content: space-between; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; gap: 8px; }
+    .order-id { font-weight: 800; font-size: 16px; color: var(--accent); }
     .order-date { font-size: 12px; color: var(--text2); }
     
-    .nav-tabs { display: flex; background: var(--bg2); padding: 8px; border-radius: 16px; margin-bottom: 16px; gap: 8px; }
-    .nav-tab { flex: 1; padding: 10px; text-align: center; font-size: 14px; font-weight: 700; border-radius: 10px; cursor: pointer; color: var(--text2); transition: 0.2s; }
-    .nav-tab.active { background: var(--accent); color: white; }
+    .nav-tabs { display: flex; background: var(--bg2); border: 1px solid var(--border); padding: 5px; border-radius: 14px; margin-bottom: 14px; gap: 5px; }
+    .nav-tab { flex: 1; padding: 9px 10px; text-align: center; font-size: 13px; font-weight: 700; border-radius: 10px; cursor: pointer; color: var(--text2); transition: 0.18s; }
+    .nav-tab.active { background: var(--accent); color: #0b0d14; }
     
-    .product-row { display: flex; align-items: center; justify-content: space-between; background: var(--bg2); padding: 12px; border-radius: 12px; margin-bottom: 8px; }
-    .qty-btn { background: rgba(255,255,255,0.1); border: none; color: white; width: 32px; height: 32px; border-radius: 8px; font-weight: bold; cursor: pointer; }
+    .product-row { display: flex; align-items: center; justify-content: space-between; background: var(--bg3); border: 1px solid var(--border); padding: 11px 12px; border-radius: 13px; margin-bottom: 8px; min-width: 0; }
+    .qty-btn { background: rgba(255,255,255,0.08); border: 1px solid var(--border); color: var(--text); width: 32px; height: 32px; border-radius: 9px; font-weight: 800; cursor: pointer; flex-shrink: 0; }
     
-    .toast { position: fixed; bottom: -50px; left: 50%; transform: translateX(-50%); background: var(--bg2); color: white; padding: 12px 20px; border-radius: 100px; font-size: 13px; font-weight: 700; border: 1px solid var(--border); transition: 0.3s; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
-    .toast.show { bottom: 20px; }
+    .toast { position: fixed; bottom: -50px; left: 50%; transform: translateX(-50%); background: var(--bg2); color: white; padding: 12px 20px; border-radius: 100px; font-size: 13px; font-weight: 700; border: 1px solid var(--border); transition: 0.3s; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); max-width: 92vw; text-align: center; }
+    .toast.show { bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
     .toast.success { border-color: var(--green); color: var(--green); }
     .toast.error { border-color: var(--danger); color: var(--danger); }
+
+    body { min-height: 100dvh; overflow-x: hidden; }
+    .header { padding-top: calc(16px + env(safe-area-inset-top, 0px)); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+    .container { padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px)); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+    .product-row { gap: 10px; }
+    .product-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+    @media (hover: none) and (pointer: coarse) {
+      .form-input, input, select, textarea { font-size: 16px; }
+    }
+    @media (max-width: 360px) {
+      .container { padding: 12px; padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+      .product-row { padding: 10px; }
+      .qty-btn { width: 29px; height: 29px; }
+    }
+    @media (min-width: 768px) {
+      .container { max-width: 900px; padding: 24px; }
+      #productsList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      #productsList .product-row { margin-bottom: 0; }
+      #historyList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+      #historyList .order-card { margin-bottom: 0; }
+    }
   </style>
 </head>
 <body>
@@ -108,8 +135,8 @@
           <div class="form-group">
             <label class="form-label">Manzil (agar yangi bo'lsa)</label>
             <div style="display:flex; gap:8px;">
-              <input type="text" id="orderAddress" class="form-input" placeholder="Manzilni kiriting (ixtiyoriy)">
-              <button class="btn btn-outline" style="width:auto; padding:0 14px;" onclick="openAgentMap()" title="Xaritadan belgilash">📍</button>
+              <input type="text" id="orderAddress" class="form-input" style="flex:1; min-width:0;" placeholder="Manzilni kiriting (ixtiyoriy)">
+              <button class="btn btn-outline" style="width:auto; flex-shrink:0; padding:0 14px;" onclick="openAgentMap()" title="Xaritadan belgilash">📍</button>
             </div>
             <div id="coordDisplay" style="font-size:11px; color:var(--text2); margin-top:4px; display:none;">Kordinata: <span id="coordVal"></span></div>
           </div>
@@ -162,7 +189,7 @@
 
   <!-- MODAL: COORDINATES -->
   <div class="login-screen" id="agentMapModal" style="display:none; padding:10px;">
-    <div class="login-card" style="max-width:500px; padding:16px; width:100%; height:90vh; display:flex; flex-direction:column;">
+    <div class="login-card" style="max-width:640px; padding:16px; width:100%; height:min(88dvh, 720px); display:flex; flex-direction:column;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <div style="font-weight:900;">📍 Joylashuvni tanlang</div>
         <button onclick="closeAgentMap()" style="background:transparent; border:none; color:var(--text2); font-size:24px; cursor:pointer;">&times;</button>
@@ -183,7 +210,7 @@
     </div>
   </div>
 
-  <script src="agent.js?v=8"></script>
+  <script src="agent.js?v=10"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
